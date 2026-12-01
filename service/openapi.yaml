@@ -66,7 +66,7 @@ paths:
               required: [milestoneId]
               additionalProperties: false
               properties:
-                milestoneId: { type: string, minLength: 1, maxLength: 60 }
+                milestoneId: { $ref: "#/components/schemas/MilestoneId" }
             example: { milestoneId: MS0020 }
       responses:
         "201":
@@ -131,7 +131,7 @@ paths:
                 { schema: { $ref: "#/components/schemas/Problem" } },
             }
         "502":
-          description: "`UPSTREAM_ERROR`: the confirmation was incomplete or its amount was not canonical VND."
+          description: "`UPSTREAM_ERROR`: the confirmation was incomplete, or its amount was not canonical VND or above `MAX_CONTRACT_VND`."
           content:
             {
               application/problem+json:
@@ -157,7 +157,7 @@ paths:
         - {
             name: milestoneId,
             in: query,
-            schema: { type: string, maxLength: 60 },
+            schema: { $ref: "#/components/schemas/MilestoneId" },
           }
         - {
             name: page,
@@ -253,10 +253,22 @@ components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT }
   schemas:
+    MilestoneId:
+      type: string
+      minLength: 1
+      maxLength: 2000
+      pattern: '^\S(?:[\s\S]*\S)?$'
+      description: >
+        As execution names it (`<contractId>:<sequence>`; seed data `MS0020`). Taken exactly as
+        sent: no space before or after, never trimmed. At most 2000 UTF-8 bytes, no NUL, no
+        unpaired surrogate.
+      example: MS0020
     Vnd:
       type: string
-      pattern: "^(?:0|[1-9][0-9]*)$"
-      description: Whole VND (`scw:money-vnd:v1`).
+      pattern: "^(?:0|[1-9][0-9]{0,11}|1000000000000)$"
+      maxLength: 13
+      description: >
+        Whole VND (`scw:money-vnd:v1`), at most the shared `MAX_CONTRACT_VND` (1000000000000).
       example: "891900000"
     Status:
       type: string
@@ -300,7 +312,7 @@ components:
               side: { type: string, enum: [BUYER, SUPPLIER] }
               duty: { type: string }
         contractId: { type: string }
-        milestoneId: { type: string }
+        milestoneId: { $ref: "#/components/schemas/MilestoneId" }
         amountVnd: { $ref: "#/components/schemas/Vnd" }
         decision:
           type: object

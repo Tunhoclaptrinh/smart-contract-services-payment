@@ -117,12 +117,8 @@ test("PENALTY pays; HOLD, REJECT and unknown decisions never create an order", a
   );
 });
 
-test("amounts survive exactly, beyond what a floating-point number can hold", async () => {
-  for (const [i, amount] of [
-    "9007199254740993",
-    "1",
-    "999999999999999999999",
-  ].entries()) {
+test("amounts survive exactly, up to the shared maximum", async () => {
+  for (const [i, amount] of ["999999999999", "1", "1000000000000"].entries()) {
     answer = (id) => payable(id, { decision: { payableVnd: amount } });
     const res = await service.create(`m-money-${i}`, `key-money-000${i}`);
     assert.equal(res.status, 201);

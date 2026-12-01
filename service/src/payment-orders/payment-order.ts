@@ -1,4 +1,9 @@
-import { isVndString, type RecordEntity } from "@sc/nest-common";
+import {
+  compareVnd,
+  isVndString,
+  MAX_CONTRACT_VND,
+  type RecordEntity,
+} from "@sc/nest-common";
 
 /** Collection of payment orders; also the resource name of its record-level permissions. */
 export const PAYMENT_ORDERS = "payments";
@@ -67,8 +72,19 @@ export function toView(order: PaymentOrder): PaymentOrderView {
 const text = (value: unknown): value is string =>
   typeof value === "string" && value.trim().length > 0;
 
-/** Amounts are stored exactly as received, so anything but the canonical form is refused. */
-export const isStorableAmount = isVndString;
+/**
+ * Amounts are stored exactly as received, so only a canonical VND string no larger than the shared
+ * `MAX_CONTRACT_VND` is accepted. The length is judged first: a canonical string longer than the
+ * limit is already larger, and is never matched or converted.
+ */
+export function isStorableAmount(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= MAX_CONTRACT_VND.length &&
+    isVndString(value) &&
+    compareVnd(value, MAX_CONTRACT_VND) <= 0
+  );
+}
 
 /** One member as `openapi.yaml` describes it; `side` and `duty` may be absent, never `null`. */
 function isMember(value: unknown): value is PaymentMember {
