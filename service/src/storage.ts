@@ -1,0 +1,29 @@
+import pg from "pg";
+
+/**
+ * The database's own guard of "one payment order per milestone" (BR-B10), beside the check inside
+ * the write transaction. The chassis creates `records`; the index on this service's collection is
+ * the service's to add, in its own database. A refused insert reaches callers as `ORDER_EXISTS`.
+ * File storage (development and tests only; production refuses it) has no database to guard.
+ */
+export async function ensurePaymentStorage(
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const driver = env.STORAGE_DRIVER ?? "file";
+  if (driver === "file") return;
+  if (driver !== "postgres")
+    throw new Error("payment requires STORAGE_DRIVER=postgres");
+  const schema = env.PG_SCHEMA ?? "app";
+  if (!/^[a-z_][a-z0-9_]{0,40}$/.test(schema))
+    throw new Error("PG_SCHEMA must be a plain lower-case identifier");
+  const client = new pg.Client({ connectionString: env.DATABASE_URL });
+  await client.connect();
+  try {
+    await client.query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS records_payment_milestone
+         ON "${schema}".records ((doc->>'milestoneId')) WHERE collection = 'payments'`,
+    );
+  } finally {
+    await client.end();
+  }
+}
