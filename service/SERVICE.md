@@ -23,6 +23,7 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | `main.ts` | Khởi động: `startPaymentService()` |
 | `app.ts` | Module của service (controller, provider, guard) và `bootstrapService`; nhận nguồn mốc được chi để test thay |
 | `storage.ts` | Index duy nhất "một mốc một lệnh" trên PostgreSQL; chỉ nhận `file` (dev, test) và `postgres` |
+| `payment-orders/milestone-id.ts` | Quy tắc `milestoneId`: không rỗng, không khoảng trắng đầu cuối, tối đa 2000 byte, không NUL hay surrogate lẻ |
 | `payment-orders/payment-order.ts` | Kiểu lệnh chi, trạng thái, `isPayableDecision` (BR-B10), phần lộ ra ngoài |
 | `payment-orders/payable-milestone-source.ts` | Cổng lấy mốc được chi (execution, decision); bản mặc định từ chối 503 vì hợp đồng chưa chốt |
 | `payment-orders/payment-orders.service.ts` | Tạo (kiểm tổ chức, quyết định, tiền; ghi lệnh, nhật ký, sự kiện cùng giao dịch), liệt kê, xem theo phạm vi bản ghi |
@@ -114,6 +115,9 @@ Chỗ mã cũ lệch, thiếu so với `../codecash/docs/NGHIEP_VU.md` và thi�
 | `@Idempotent()` của chassis gắn khoá theo người dùng và route, trả lại không kiểm quyền bản ghi | Service dùng `IdempotencyStore.run()` với khoá gắn thêm tổ chức và kiểm lại quyền đọc khi trả lại; **đề nghị phần nền hỗ trợ**. Khoá lưu theo cách cũ không còn được trả lại (gửi lại nhận 409 `ORDER_EXISTS`), tự hết hạn sau 24 giờ |
 | `members` của gói hợp đồng bắt buộc `side`, `duty`; execution hiện chỉ lưu `userId`, `side` | Payment bắt buộc `userId`, danh sách không rỗng; `side`, `duty` có thể vắng, có thì phải đúng kiểu; **chờ TV4 xác nhận** |
 | `members` có cấp quyền đọc lệnh chi không: `PHAN_TICH_THIET_KE.md` §6 ghi "thành viên bên mua", execution và contract đòi người gọi nằm trong `members`, còn `payments:transfer` là phạm vi `org` | Giữ theo ma trận quyền: người phê duyệt tài chính của bên mua đọc được dù không nằm trong `members`; `GET` và trả lại idempotency dùng cùng một phép kiểm; **chờ nhóm trưởng, TV4 xác nhận** |
+| Số tiền từ nguồn: chuỗi đồng chuẩn, không quá `MAX_CONTRACT_VND` của `money.ts` (xét độ dài trước khi chuyển đổi) | Vượt thì `502 UPSTREAM_ERROR`, không ghi gì. `"0"` vẫn như cũ (chờ quyết định) |
+| `milestoneId`: contract giới hạn `contractId` 60 ký tự nhưng execution ghép `<contractId>:<sequence>` và không giới hạn | Bỏ giới hạn 60; dùng 2000 (mặc định trường chuỗi của phần nền), tính theo byte vì index duy nhất có giới hạn byte; **chờ TV4 xác nhận độ dài tối đa** |
+| Pipe chung chuyển kiểu ngầm: `milestoneId` là số được nhận thành chuỗi | Hành vi của phần nền, chưa đổi |
 | `TV5.md`: trùng khoá → 200 | Chassis `@Idempotent()` trả lại đúng status cũ (201); giữ theo chassis, **chờ xác nhận** |
 | Khoá idempotency kẹt `IN_PROGRESS` 24 giờ nếu tiến trình sập giữa chừng | Giới hạn của chassis (có test); đọc kết quả bằng `?milestoneId=`, gửi khoá mới; **đề nghị sửa ở phần nền** |
 | Quyết định trả tiền với số tiền `"0"` | Chưa có quy tắc nên chưa chặn; **chờ quyết định** |
