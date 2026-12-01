@@ -46,7 +46,9 @@ paths:
 
 
         A repeat with the same `Idempotency-Key` and body answers the stored response with the same
-        status (201) and `Idempotent-Replayed: true`. A request that fails frees its key. A request
+        status (201) and `Idempotent-Replayed: true`. A key belongs to one caller in one
+        organization (both taken from the token), and a repeat is answered only while the caller
+        may still read the order. A request that fails frees its key. A request
         cut off by a crash keeps its key `IDEMPOTENCY_IN_PROGRESS` for 24 hours; read the outcome
         with `GET /payment-orders?milestoneId=` and, when there is no order, send a new key.
       x-permission: payments:transfer
@@ -96,6 +98,15 @@ paths:
           description: >
             `PERMISSION_DENIED`: the role lacks `payments:transfer`, or the milestone belongs to
             another buyer organization.
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+        "404":
+          description: >
+            `RECORD_NOT_FOUND`: a repeat of a key whose order the caller may no longer read.
+            Nothing of the stored answer is returned.
           content:
             {
               application/problem+json:
@@ -279,11 +290,13 @@ components:
         createdBy: { type: string, description: User id of the creator. }
         members:
           type: array
+          minItems: 1
+          description: From the confirmed milestone, never from the client.
           items:
             type: object
             required: [userId]
             properties:
-              userId: { type: string }
+              userId: { type: string, pattern: "\\S" }
               side: { type: string, enum: [BUYER, SUPPLIER] }
               duty: { type: string }
         contractId: { type: string }

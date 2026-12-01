@@ -27,10 +27,12 @@ export function isPayableDecision(
   return decision === "RELEASE" || decision === "PENALTY";
 }
 
+export const MEMBER_SIDES = ["BUYER", "SUPPLIER"] as const;
+
 /** A person with access to the record, as the contract names them. */
 export interface PaymentMember {
   userId: string;
-  side?: "BUYER" | "SUPPLIER";
+  side?: (typeof MEMBER_SIDES)[number];
   duty?: string;
 }
 
@@ -68,11 +70,20 @@ const text = (value: unknown): value is string =>
 /** Amounts are stored exactly as received, so anything but the canonical form is refused. */
 export const isStorableAmount = isVndString;
 
-export function isMemberList(value: unknown): value is PaymentMember[] {
+/** One member as `openapi.yaml` describes it; `side` and `duty` may be absent, never `null`. */
+function isMember(value: unknown): value is PaymentMember {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const { userId, side, duty } = value as Record<string, unknown>;
   return (
-    Array.isArray(value) &&
-    value.every((m) => Boolean(m) && typeof m === "object" && text(m.userId))
+    text(userId) &&
+    (side === undefined || MEMBER_SIDES.some((known) => known === side)) &&
+    (duty === undefined || typeof duty === "string")
   );
+}
+
+/** An order always names who has access to it: an empty list is refused. */
+export function isMemberList(value: unknown): value is PaymentMember[] {
+  return Array.isArray(value) && value.length > 0 && value.every(isMember);
 }
 
 export { text as isText };

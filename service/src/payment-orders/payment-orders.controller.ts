@@ -7,14 +7,11 @@ import {
   Param,
   Post,
   Query,
+  UseInterceptors,
 } from "@nestjs/common";
-import {
-  CurrentUser,
-  Idempotent,
-  RequirePermission,
-  type Actor,
-} from "@sc/nest-common";
+import { CurrentUser, RequirePermission, type Actor } from "@sc/nest-common";
 import { CreatePaymentOrderDto, ListPaymentOrdersDto } from "./dto";
+import { TenantIdempotencyInterceptor } from "./idempotency";
 import { PAYMENT_PERMISSION } from "./payment-order";
 import { PaymentOrdersService } from "./payment-orders.service";
 
@@ -26,7 +23,7 @@ export class PaymentOrdersController {
 
   @Post()
   @RequirePermission(PAYMENT_PERMISSION)
-  @Idempotent()
+  @UseInterceptors(TenantIdempotencyInterceptor)
   create(
     @Body() body: CreatePaymentOrderDto,
     @CurrentUser() actor: Actor,
