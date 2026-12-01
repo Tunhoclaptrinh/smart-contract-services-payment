@@ -1,0 +1,338 @@
+openapi: 3.1.0
+info:
+  title: payment
+  version: 0.1.0
+  description: >
+    Payment orders (BR-B10, saga S4; PHAN_TICH_THIET_KE.md §4, §6, §8). The service holds no money:
+    it records an order and, in a later revision, sends it to the buyer's bank. Success bodies are
+    `{ success: true, data, requestId }`; errors are RFC 9457 `application/problem+json` with a
+    business `code`. Money is a canonical string of whole VND (`scw:money-vnd:v1`).
+
+
+    **Status: first increment.** Creating an order needs execution (milestone lock) and decision
+    (current decision); neither contract is agreed, so the deployed service answers
+    `503 UPSTREAM_UNAVAILABLE` and creates nothing. Approval, retry and bank callbacks are not
+    served yet.
+servers:
+  - url: http://127.0.0.1:3000/api/v1
+    description: through the gateway
+  - url: http://127.0.0.1:3007/api/v1
+    description: payment directly (development)
+security:
+  - bearer: []
+tags:
+  - name: payment-orders
+paths:
+  /health:
+    get:
+      summary: Readiness, database included
+      security: []
+      responses:
+        "200":
+          {
+            description: "`{ status: ok, service, storage, storageLatencyMs, uptimeSeconds }`",
+          }
+        "503": { description: STORAGE_UNAVAILABLE }
+
+  /payment-orders:
+    post:
+      tags: [payment-orders]
+      summary: Create the payment order of a milestone
+      description: >
+        The body names the milestone only. Contract, buyer organization, members, decision and
+        amount come from execution and decision, never from the client. Publishes
+        `payment.order_created`. One order per milestone, enforced inside the write transaction and
+        by a unique database index. Needs `payments:transfer` in the buyer organization.
+
+
+        A repeat with the same `Idempotency-Key` and body answers the stored response with the same
+        status (201) and `Idempotent-Replayed: true`. A key belongs to one caller in one
+        organization (both taken from the token), and a repeat is answered only while the caller
+        may still read the order. A request that fails frees its key. A request
+        cut off by a crash keeps its key `IDEMPOTENCY_IN_PROGRESS` for 24 hours; read the outcome
+        with `GET /payment-orders?milestoneId=` and, when there is no order, send a new key.
+      x-permission: payments:transfer
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, pattern: "^[\\w.:-]{8,128}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [milestoneId]
+              additionalProperties: false
+              properties:
+                milestoneId: { type: string, minLength: 1, maxLength: 60 }
+            example: { milestoneId: MS0020 }
+      responses:
+        "201":
+          description: The new order (or the stored answer of a repeat).
+          headers:
+            Idempotent-Replayed:
+              schema: { type: string, enum: ["true"] }
+              description: Present on a replayed answer.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "400":
+          description: >
+            `IDEMPOTENCY_KEY_REQUIRED`, `INVALID_IDEMPOTENCY_KEY`, or a body that does not match
+            (`errors` lists every field).
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+        "401":
+          description: "`AUTHENTICATION_REQUIRED`, `INVALID_SESSION`."
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+        "403":
+          description: >
+            `PERMISSION_DENIED`: the role lacks `payments:transfer`, or the milestone belongs to
+            another buyer organization.
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+        "404":
+          description: >
+            `RECORD_NOT_FOUND`: a repeat of a key whose order the caller may no longer read.
+            Nothing of the stored answer is returned.
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+        "409":
+          description: >
+            `ORDER_EXISTS`, `DECISION_NOT_PAYABLE` (HOLD, REJECT), `IDEMPOTENCY_IN_PROGRESS`.
+            Business answers of execution or decision pass through with their own status and code.
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+        "422":
+          description: >
+            `IDEMPOTENCY_KEY_REUSED`: the key was used with another body. Business answers of an
+            upstream service pass through unchanged.
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+        "502":
+          description: "`UPSTREAM_ERROR`: the confirmation was incomplete or its amount was not canonical VND."
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+        "503":
+          description: "`UPSTREAM_UNAVAILABLE`: execution or decision cannot confirm the milestone."
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+    get:
+      tags: [payment-orders]
+      summary: Payment orders of the caller's organization, newest first
+      x-permission: payments:transfer
+      parameters:
+        - {
+            name: status,
+            in: query,
+            schema: { $ref: "#/components/schemas/Status" },
+          }
+        - {
+            name: milestoneId,
+            in: query,
+            schema: { type: string, maxLength: 60 },
+          }
+        - {
+            name: page,
+            in: query,
+            schema: { type: integer, minimum: 1, default: 1 },
+          }
+        - {
+            name: limit,
+            in: query,
+            schema: { type: integer, minimum: 1, maximum: 100, default: 20 },
+          }
+      responses:
+        "200":
+          description: One page.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { const: true }
+                  requestId: { type: string }
+                  data:
+                    type: object
+                    required: [items, total, page, limit, totalPages]
+                    properties:
+                      items:
+                        {
+                          type: array,
+                          items: { $ref: "#/components/schemas/PaymentOrder" },
+                        }
+                      total: { type: integer }
+                      page: { type: integer }
+                      limit: { type: integer }
+                      totalPages: { type: integer }
+        "400":
+          description: A query parameter that does not match.
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+        "401":
+          description: "`AUTHENTICATION_REQUIRED`, `INVALID_SESSION`."
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+        "403":
+          description: "`PERMISSION_DENIED`."
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+
+  /payment-orders/{id}:
+    get:
+      tags: [payment-orders]
+      summary: One payment order
+      x-permission: payments:transfer
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The order.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "401":
+          description: "`AUTHENTICATION_REQUIRED`, `INVALID_SESSION`."
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+        "403":
+          description: "`PERMISSION_DENIED`."
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+        "404":
+          description: "`RECORD_NOT_FOUND`: no such order, or another organization's."
+          content:
+            {
+              application/problem+json:
+                { schema: { $ref: "#/components/schemas/Problem" } },
+            }
+
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer, bearerFormat: JWT }
+  schemas:
+    Vnd:
+      type: string
+      pattern: "^(?:0|[1-9][0-9]*)$"
+      description: Whole VND (`scw:money-vnd:v1`).
+      example: "891900000"
+    Status:
+      type: string
+      enum: [APPROVED, SENT, PENDING, FAILED]
+      description: >
+        States of saga S4. Only `APPROVED` is produced so far: the order was built from a confirmed
+        paying decision and has not been sent anywhere.
+    PaymentOrder:
+      type: object
+      required:
+        [
+          id,
+          version,
+          createdAt,
+          updatedAt,
+          organizationId,
+          createdBy,
+          members,
+          contractId,
+          milestoneId,
+          amountVnd,
+          decision,
+          status,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        version: { type: integer }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        organizationId: { type: string, description: The buyer organization. }
+        createdBy: { type: string, description: User id of the creator. }
+        members:
+          type: array
+          minItems: 1
+          description: From the confirmed milestone, never from the client.
+          items:
+            type: object
+            required: [userId]
+            properties:
+              userId: { type: string, pattern: "\\S" }
+              side: { type: string, enum: [BUYER, SUPPLIER] }
+              duty: { type: string }
+        contractId: { type: string }
+        milestoneId: { type: string }
+        amountVnd: { $ref: "#/components/schemas/Vnd" }
+        decision:
+          type: object
+          required: [evaluationId, decision, decisionSha256]
+          properties:
+            evaluationId: { type: string }
+            decision: { type: string, enum: [RELEASE, PENALTY] }
+            decisionSha256: { type: string, pattern: "^[a-f0-9]{64}$" }
+        status: { $ref: "#/components/schemas/Status" }
+    OrderEnvelope:
+      type: object
+      required: [success, data, requestId]
+      properties:
+        success: { const: true }
+        data: { $ref: "#/components/schemas/PaymentOrder" }
+        requestId: { type: string }
+    Problem:
+      type: object
+      description: RFC 9457 problem details.
+      required: [type, title, status, code]
+      properties:
+        type: { type: string }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string }
+        code: { type: string, example: ORDER_EXISTS }
+        traceId: { type: string }
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              code: { type: string }
