@@ -25,7 +25,9 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | `storage.ts` | Index duy nhất "một mốc một lệnh" trên PostgreSQL; chỉ nhận `file` (dev, test) và `postgres` |
 | `payment-orders/milestone-id.ts` | Quy tắc `milestoneId`: không rỗng, không khoảng trắng đầu cuối, tối đa 2000 byte, không NUL hay surrogate lẻ |
 | `payment-orders/payment-order.ts` | Kiểu lệnh chi, trạng thái, `isPayableDecision` (BR-B10), phần lộ ra ngoài |
-| `payment-orders/payable-milestone-source.ts` | Cổng lấy mốc được chi (execution, decision); bản mặc định từ chối 503 vì hợp đồng chưa chốt |
+| `payment-orders/payable-milestone-source.ts` | Nguồn mặc định ReadOnlyPayableMilestoneSource: đọc Execution/Decision nhưng luôn chặn trước khi tạo lệnh; giữ nguồn Unavailable để kiểm thử |
+| `payment-orders/execution-reader.ts` | GET mốc, hợp đồng và eligibility qua ServiceClient; kiểm ID, cấu trúc, tiền, bên mua và snapshot |
+| `payment-orders/decision-reader.ts` | GET quyết định đã lưu; kiểm ID, tiền, bộ luật/hash, không chấm lại và không xác nhận reservation |
 | `payment-orders/payment-orders.service.ts` | Tạo (kiểm tổ chức, quyết định, tiền; ghi lệnh, nhật ký, sự kiện cùng giao dịch), liệt kê, xem theo phạm vi bản ghi |
 | `payment-orders/payment-orders.controller.ts` | Route `/payment-orders`, quyền `payments:transfer`, idempotency theo tổ chức |
 | `payment-orders/idempotency.ts` | `Idempotency-Key` trên `IdempotencyStore` của chassis: khoá gắn với (tổ chức, người gọi) từ token; chỉ trả lại khi người gọi còn đọc được lệnh |
@@ -34,29 +36,25 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 ## Sơ đồ luồng
 
 Luồng chính của service (Mermaid). Sửa khi đổi luồng, thêm lời gọi sang service khác hoặc sự kiện.
-Phần đã làm: tạo lệnh. Bước khoá mốc và xác nhận quyết định nằm sau cổng `PayableMilestoneSource`,
-**chưa nối** execution, decision.
+Nguồn mặc định đã nối các API đọc thật. Luồng runtime không thể ghi lệnh mới khi thiếu S4.
 
 ```mermaid
 sequenceDiagram
-  participant W as Web (qua gateway)
-  participant P as payment
-  participant S as PayableMilestoneSource (chưa nối)
-  participant DB as database + outbox
-  W->>P: POST /payment-orders { milestoneId } + Idempotency-Key
-  P->>P: quyền payments:transfer, khoá idempotency theo (tổ chức, người gọi)
-  opt khoá đã có câu trả lời
-    P-->>W: trả lại nếu còn đọc được lệnh, không thì 404
-  end
-  P->>P: đã có lệnh? (409 ORDER_EXISTS)
-  P->>S: confirm(milestoneId, người gọi)
-  alt chưa nối hoặc không tới được
-    P-->>W: 503, không ghi gì, nhả khoá
-  else quyết định không trả tiền
-    P-->>W: 409 DECISION_NOT_PAYABLE
-  else được chi
-    P->>DB: lệnh APPROVED + nhật ký + payment.order_created (một giao dịch, index duy nhất theo mốc)
-    P-->>W: 201 lệnh chi
+  participant P as Payment
+  participant E as Execution
+  participant D as Decision
+  P->>E: GET /milestones/{id} (token, requestId)
+  P->>E: GET /executions/{contractId}
+  P->>E: GET /milestones/{id}/payment-eligibility
+  alt eligible=false
+    P-->>P: 409 MILESTONE_NOT_ELIGIBLE, không ghi lệnh
+  else eligible=true
+    P->>D: GET /decisions/{id}
+    alt HOLD/REJECT hoặc lỗi upstream
+      D-->>P: lỗi 4xx hoặc 502/503/504
+    else RELEASE/PENALTY hợp lệ
+      P-->>P: 503 UPSTREAM_UNAVAILABLE (chưa có S4 và members)
+    end
   end
 ```
 
@@ -80,7 +78,7 @@ Chi tiết ở `service/openapi.yaml`. Mỗi endpoint có ít nhất một lỗi
 
 | Phương thức, đường dẫn | Quyền | Lỗi nghiệp vụ | Trạng thái |
 | --- | --- | --- | --- |
-| `POST /payment-orders` (`Idempotency-Key`) | `payments:transfer`, bên mua | 409 `DECISION_NOT_PAYABLE`, `ORDER_EXISTS`, `IDEMPOTENCY_IN_PROGRESS`; 422 `IDEMPOTENCY_KEY_REUSED`; 403; 404 `RECORD_NOT_FOUND` (gửi lại khoá của lệnh không còn được đọc); 502 `UPSTREAM_ERROR`; 503 `UPSTREAM_UNAVAILABLE` | làm; triển khai trả 503 tới khi nối nguồn |
+| `POST /payment-orders` (`Idempotency-Key`) | `payments:transfer`, bên mua | 409 `MILESTONE_NOT_ELIGIBLE`, `DECISION_NOT_PAYABLE`, `ORDER_EXISTS`, `IDEMPOTENCY_IN_PROGRESS`; 422 `IDEMPOTENCY_KEY_REUSED`; 403; 404 `RECORD_NOT_FOUND` (gửi lại khoá của lệnh không còn được đọc); 502 `UPSTREAM_ERROR`; 503 `UPSTREAM_UNAVAILABLE` | đã nối đọc; runtime luôn chặn ghi mới, kể cả eligible=true |
 | `GET /payment-orders?status=&milestoneId=&page=&limit=`, `GET /payment-orders/{id}` | `payments:transfer`, bên mua | 404 `RECORD_NOT_FOUND`; 403 | làm |
 | `POST /payment-orders/{id}/approval` | phê duyệt tài chính | 409 `ALREADY_APPROVED`; 403 | chưa làm |
 | `POST /payment-orders/{id}/retry` | phê duyệt tài chính | 409 `ALREADY_SETTLED` | chưa làm |
@@ -132,3 +130,33 @@ Những gì làm khác hoặc tốt hơn bản cũ, và vì sao (dùng cho báo 
 - Tiền là chuỗi đồng nguyên, lưu đúng như decision trả, không đổi đơn vị, không làm tròn.
 - Lệnh, nhật ký và sự kiện ghi trong cùng một giao dịch (outbox).
 - `Idempotency-Key` cho yêu cầu tạo lệnh.
+
+## Phase 2.4 — Hợp đồng TV4 xác nhận ngày 03/12/2026
+
+- Giữ nguyên ID từ Execution: demo MS0415, import APP-HTTP-1:1, Data Pack MS0020. Chỉ URL-encode
+  trong path. Không tự ghép ID hay suy ra members từ pending.subject.
+- EXECUTION_URL và DECISION_URL là URL gốc không gồm /api/v1. ServiceClient chuyển tiếp Bearer token
+  và x-request-id từ audit context; timeout mỗi GET 3000 ms, retries=0. Không POST upstream.
+- ExecutionReader kiểm đầy đủ hình dạng mốc/pending; contract.id và buyer.id; mốc có đúng một lần
+  trong contract.milestones và contractId khớp; eligibility có ID, status, boolean hợp lệ.
+  Khi eligible=true, trạng thái/tiền giữa các snapshot phải khớp. Đây chỉ là kiểm tra đọc, không khóa.
+- buyer.id phải khớp organizationId trong actor đã xác thực. Execution kiểm contracts:read,
+  membership/phạm vi, payments:transfer và BUYER. Decision kiểm engine:read và tổ chức trong token.
+  Payment không giả lập members và không tự cấp quyền. FINANCE_APPROVER BUYER có tên trong hợp đồng
+  là actor tham chiếu theo TV4; test stand-in kiểm chuyển tiếp lỗi, không chứng minh quyền trên deployment.
+- DecisionReader kiểm persisted=true, dryRun=false, UUID evaluationId, ID mốc/hợp đồng và plannedVnd
+  khớp Execution; số tiền nguyên đồng trong MAX_CONTRACT_VND; ruleSet.id/version/sha256 và
+  reproducibility.decisionSha256. Hash mới kiểm định dạng, không tái tính. Không dùng rawPenaltyVnd.
+  Chỉ dùng BigInt kiểm bất biến, không tính/làm tròn số chi. Số lớn hơn Number.MAX_SAFE_INTEGER cũng
+  vượt trần 10^12 hiện tại nên bị từ chối 502; không đổi thành Number rồi làm mất chính xác.
+- Adapter hỗ trợ evaluationId kỳ vọng nếu tương lai có reservation. Preflight hiện không có ID
+  được ghim, nên không tuyên bố chống quyết định thay đổi giữa bước; sau đọc vẫn luôn 503.
+- 409 MILESTONE_NOT_ELIGIBLE khi eligible=false; HOLD/REJECT trả DECISION_NOT_PAYABLE; lỗi upstream
+  4xx giữ status/code; dữ liệu sai 502, mất kết nối 503, timeout 504. Không ghi order/audit/outbox tạo
+  lệnh khi lỗi hoặc chưa có S4. IdempotencyStore có thể ghi/nhả dấu yêu cầu theo cơ chế sẵn có.
+- Không thêm endpoint, không gọi POST /evaluations hoặc /payment-orders trên deployment; không sửa
+  trạng thái mốc, không phát sự kiện giả. Frontend MILESTONE_ID_VERIFIED vẫn false và không sửa.
+- Còn thiếu: Execution gửi facts/nhận decision.made, evaluationId được ghim, API reservation + tra cứu
+  trạng thái + bù trừ, và nguồn members/duty. Chưa chạy liên service trên môi trường triển khai.
+
+Chi tiết kiểm thử và yêu cầu tiếp theo: docs/bao-cao/TV5.md và service/integration/TV4_FOLLOWUP.md.
