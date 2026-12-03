@@ -1,5 +1,114 @@
 # TV5 — Phase 2.4, ngày 03/12/2026
 
+## Phase 2.5 — kết quả mới nhất
+
+### Git, commit nền và bảo toàn
+
+PR #7 (Phase 2.4) vẫn mở, chưa merge; head/HEAD là
+`311f8936f7d92bfb48418049e99af341d358ca0f`. PR #6 của bản chuẩn bị DecisionReader cũng còn mở;
+Phase 2.4 đã bao gồm phần đó, không merge mù hai nhánh. Giữ nguyên nhánh
+`feat/tv5-payment-phase24` và worktree đang sạch trước Phase 2.5; không tạo nhánh hoặc worktree mới.
+
+Đã fetch origin của Payment/Execution/Decision/repo cha/frontend; các main dưới đây chưa đổi.
+Payment origin/main là tổ tiên HEAD, đã xác minh bằng git merge-base --is-ancestor, không cần
+merge/rebase và không tạo commit đồng bộ.
+
+| Repo | origin/main đối chiếu Phase 2.5 |
+| --- | --- |
+| Payment | 25e66ba09435792c739f0960cfb75c0aa67169f7 |
+| Execution | afe30013dbe5d1411308c3bce61a6b959e6c255c |
+| Decision | f4b41886a107bdcf00cda3fcb239cb2367c19480 |
+| Repo cha | 06e8d467b1c88cdf9726b64b3b46822aa8b36409 |
+| Frontend | 43342e61de2de1ebbb2aebf8dd9b3d03f3ea9fe9 |
+
+Sao lưu 16 repo/worktree tại tv5-backup-phase25 ở gốc workspace: inventory có HEAD, main, status,
+remotes và worktree list; working.patch, staged.patch, untracked.json và archive untracked.
+Đã so SHA-256 archive với file thường. Không reset/clean/xóa worktree hay thay đổi code dirty cũ.
+Các thay đổi Phase 2.5 chỉ nằm ở Payment service/** và báo cáo này.
+
+### TV5 bổ sung
+
+- DecisionReader kiểm factsSha256 bắt buộc và các trường đầu vào digest, không tự điền khi thiếu.
+- Tái tính decisionSha256 từ tập trường công bố ở OpenAPI/Decision persistence.decision_digest;
+  dùng canonical/sha256 sẵn có của chassis. Không chạy engine hoặc tính lại tiền phạt.
+- Hash trả về sai nội dung: 502 DECISION_HASH_MISMATCH. Sai milestone/contract/plannedVnd trả
+  DECISION_MILESTONE_MISMATCH, DECISION_CONTRACT_MISMATCH, DECISION_PLANNED_AMOUNT_MISMATCH.
+- Hash decision/facts tham chiếu khác trả 409 DECISION_CHANGED; evaluationId kỳ vọng cũng phải
+  bằng bản GET latest. Các tham chiếu nội bộ không được lấy từ request Payment.
+- Hiện Execution chưa pin evaluationId/hash nên preflight chưa có tham chiếu đó. Không tuyên bố
+  xác nhận current evaluation xuyên service hoặc khóa atomic. factsSha256 chỉ kiểm định dạng/
+  tham chiếu, không thể tái tính từ facts đầu ra thay cho gói đầu vào đầy đủ.
+- ruleSet version lấy ở reproducibility.ruleSet.version, không có trường ruleSetVersion cấp cao
+  của Evaluation; decisionSha256 lấy ở reproducibility, không giả định nằm trong event decision.made.
+- Không đổi ExecutionReader, idempotency, trạng thái mốc, members, quyền hay cơ chế ghi S4.
+- MILESTONE_ID_VERIFIED=false. Không gọi POST /payment-orders. Không tạo lệnh hoặc consumer/facts adapter.
+
+### API xác minh source/OpenAPI
+
+Đọc đối chiếu source main: Execution executions.controller/service, milestones/contractRow;
+Decision routers/evaluations, persistence/storage và OpenAPI; Payment controller/DTO/service,
+ServiceClient, OpenAPI và route GET. Canonical ID không đổi/cắt/chuẩn hóa; URL-encode trong path.
+
+| API | Source/OpenAPI | Runtime stack local hiện có |
+| --- | --- | --- |
+| GET /milestones/{id} | có; data.id và contractId | 404 Cannot GET với MS0415, APP-HTTP-1:1, MS0020 |
+| GET /executions/{contractId} | có; contract.buyer.id, milestones | 404 Cannot GET với CT0104, APP-HTTP-1, CT0005 |
+| GET /milestones/{id}/payment-eligibility | có; milestoneId, contractId, status, eligible | 404 Cannot GET với demo/import |
+| GET /decisions/{id} | có; latest Evaluation trong tổ chức JWT | 404 NOT_FOUND với demo/import |
+| GET /decisions/{id}/trace | có; data là trace trực tiếp | 404 NOT_FOUND với MS0415 |
+| GET /payment-orders | có; phân trang, payments:transfer | 403 PERMISSION_DENIED bằng owner hiện có |
+| GET /payment-orders/{id} | có; bản ghi theo tổ chức | 403 PERMISSION_DENIED bằng owner hiện có |
+
+Đây là request HTTP thật qua gateway localhost:3000, dùng tài khoản owner demo đã tồn tại;
+đăng nhập bằng auth/demo-login, không đổi dữ liệu demo hoặc cấp quyền. Danh sách demo không có
+FINANCE_APPROVER. Không tự tạo tài khoản/tăng quyền để vượt 403. Token không lưu trong evidence.
+Gateway health 200 báo upstream ok nhưng route business chưa khả dụng; không coi health là E2E.
+Chưa xác định commit các image trong stack đang chạy, không khẳng định nó là bản main vừa fetch.
+Adapter local mới cũng được gọi tới gateway thật: ExecutionReader giữ lỗi 404 Cannot GET;
+DecisionReader giữ lỗi 404 NOT_FOUND. Chưa có response persisted Evaluation thật để so schema/hash
+trên stack này. Không sửa service khác hoặc rebuild/thay stack hiện có để né blocker.
+
+Main Execution chưa có route /executions/{id}/members; GET kiểm tra trên stack cũng 404.
+Chưa có route/schema /executions/summary, không sử dụng endpoint này. Không tạo members adapter
+cho API mới chỉ được đề xuất, không suy members từ pending.subject/duty/chứng từ.
+
+### Kiểm thử Phase 2.5 và giới hạn
+
+- Typecheck, lint, format:check và build: đạt trên mã mới.
+- Chạy chính xác ba suite đọc: decision-reader.test.mjs, execution-reader.test.mjs,
+  payment-read.test.mjs: **92 pass, 0 fail, 0 skip**. 91 ca adapter/nguồn đọc dùng HTTP stand-in;
+  1 ca Payment HTTP GET thật trên kho file tạm kiểm health/list/detail, 401/403/404 và không có lệnh.
+- Actor/JWT ở Payment test là fixture cô lập, không cấp quyền trên Identity/demo thật.
+- Các ca OrdersService trong suite đọc có gọi hàm create nhưng nguồn luôn từ chối; không POST
+  endpoint và kiểm kho không có order/outbox/audit tạo lệnh. Không tạo lệnh thành công trong lượt này.
+- Không chạy pnpm test toàn bộ: các suite cũ có POST /payment-orders với FakeSource, trái giới hạn
+  Phase 2.5. Không tái nhận 187 test Phase 2.4 hay CI cũ là kết quả của mã chưa commit hiện tại.
+- Hash golden 213fa875... được tính trực tiếp bằng Decision main decision_digest cho fixture cố định;
+  đây là đối chiếu thuật toán giữa ngôn ngữ, không phải evaluation đã lưu trên deployment.
+- OpenAPI Payment/Execution/Decision parse YAML, resolve toàn bộ local/external file refs và check
+  JSON Schema component đạt. Không nhận đây là kiểm chứng mọi response thành công trên runtime.
+- Docker image tv5-payment-phase25:review build đạt; chạy production Payment với PostgreSQL mới
+  trong network tạm riêng, không shared volume/stack; GET health 200 storage=postgres. Container/
+  network tạm đã dọn. Không tạo lệnh hoặc chấm evaluation. Health này không chứng minh S4.
+- Lần test đầu 87/90 vì thứ tự trả lỗi hash/dữ liệu; đã sửa, kiểm lại 92/92. Bộ resolve refs ban đầu
+  chỉ hỗ trợ local pointer, sau đó kiểm đầy đủ cả file refs của Execution. Không sửa chassis/scripts.
+- CI mới chưa chạy do dừng trước commit/push. CI xanh của commit 311f893 chỉ là baseline Phase 2.4.
+
+### BLOCKED và người phụ trách
+
+| Việc | Chủ thể cần xử lý |
+| --- | --- |
+| Xác nhận/cập nhật môi trường test đang chạy để có route Execution/Decision của main | Nhóm trưởng và TV4/người vận hành |
+| Tài khoản tài chính bên mua là thành viên hợp đồng để kiểm happy path, không đổi quyền trong lượt này | Nhóm trưởng/Identity và TV4 |
+| Facts → Decision, nhận decision.made, pin evaluationId/hash và trạng thái hiện hành | TV4 |
+| Hợp đồng members có userId/side/duty đã xác thực | TV4; nhóm trưởng chốt ma trận quyền nếu cần |
+| Reservation/tra cứu timeout/confirmation/rollback S4 | TV4 + TV5 sau khi chốt API, ngoài Phase 2.5 |
+| Test xuyên service demo/import với cùng ID và evaluation bên mua | TV4 + TV5 khi môi trường/API sẵn sàng |
+
+Phần nhóm trưởng (engine/persistence/ruleSet) và TV4 (Execution API/quyền) giữ nguyên, không nhận
+là đóng góp TV5. Các kết quả Phase 2.4 dưới đây được giữ làm lịch sử, không thay cho bằng chứng
+Phase 2.5.
+
 ## Kết quả và phạm vi đóng góp
 
 Nhóm trưởng làm Decision Engine, persistence, decision.made và Rule Set phiên bản. TV4 làm

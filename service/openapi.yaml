@@ -136,7 +136,12 @@ paths:
                 { schema: { $ref: "#/components/schemas/Problem" } },
             }
         "502":
-          description: "`UPSTREAM_ERROR`: the confirmation was incomplete, or its amount was not canonical VND or above `MAX_CONTRACT_VND`."
+          description: >
+            `UPSTREAM_ERROR`: required fields or amounts are invalid. `DECISION_MILESTONE_MISMATCH`,
+            `DECISION_CONTRACT_MISMATCH` or `DECISION_PLANNED_AMOUNT_MISMATCH`: Decision does not
+            match the Execution reference. `DECISION_HASH_MISMATCH`: the stored decision hash does
+            not match the documented digest of the returned evaluation. factsSha256 is checked
+            for SHA-256 format; without original facts it is not recalculated.
           content:
             {
               application/problem+json:

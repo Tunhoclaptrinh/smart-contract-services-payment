@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { ServiceClient, auditContext } from "@sc/nest-common";
+import { decisionDigest, sealDecision } from "./decision-fixture.mjs";
 import readerModule from "../dist/payment-orders/decision-reader.js";
 
 const { DecisionReader } = readerModule;
@@ -12,18 +13,24 @@ const expected = {
   contractId: "contract",
   evaluationId: "41173012-b6dc-486d-b35b-bce069d440d7",
 };
-const result = () => ({
-  ...expected,
-  persisted: true,
-  dryRun: false,
-  decision: "RELEASE",
-  paysOut: true,
-  amounts: { plannedVnd: "101", payableVnd: "101", penaltyVnd: "0" },
-  reproducibility: {
-    decisionSha256: "a".repeat(64),
-    ruleSet: { id: "rs-1", version: "1", sha256: "b".repeat(64) },
-  },
-});
+const result = () =>
+  sealDecision({
+    ...expected,
+    persisted: true,
+    dryRun: false,
+    decision: "RELEASE",
+    paysOut: true,
+    reasonCode: "PAYMENT_READY",
+    ruleId: "release",
+    milestoneStatus: "ELIGIBLE_FOR_PAYMENT",
+    facts: { evidence: ["proof-1"] },
+    amounts: { plannedVnd: "101", payableVnd: "101", penaltyVnd: "0" },
+    reproducibility: {
+      decisionSha256: "a".repeat(64),
+      factsSha256: "c".repeat(64),
+      ruleSet: { id: "rs-1", version: "1", sha256: "b".repeat(64) },
+    },
+  });
 
 // HTTP stand-in verifies the adapter contract, not an end-to-end deployment.
 async function fixture(
@@ -74,7 +81,7 @@ test("reads RELEASE with the user token and request id, using GET only", async (
   assert.deepEqual(found, {
     evaluationId: expected.evaluationId,
     decision: "RELEASE",
-    decisionSha256: "a".repeat(64),
+    decisionSha256: decisionDigest(result()),
     payableVnd: "101",
   });
   assert.equal(calls.length, 1);
@@ -88,7 +95,7 @@ test("reads PENALTY without rounding or changing the amount", async (t) => {
   const body = result();
   body.decision = "PENALTY";
   body.amounts = { plannedVnd: "101", payableVnd: "91", penaltyVnd: "10" };
-  const { reader } = await fixture(t, { body });
+  const { reader } = await fixture(t, { body: sealDecision(body) });
   assert.equal((await reader.read(expected, "token")).payableVnd, "91");
 });
 
@@ -147,7 +154,13 @@ for (const [name, change] of Object.entries(invalid)) {
     const body = result();
     change(body);
     const { reader } = await fixture(t, { body });
-    await rejects(reader, 502, "UPSTREAM_ERROR");
+    const code =
+      name === "wrong milestone"
+        ? "DECISION_MILESTONE_MISMATCH"
+        : name === "wrong contract"
+          ? "DECISION_CONTRACT_MISMATCH"
+          : "UPSTREAM_ERROR";
+    await rejects(reader, 502, code);
   });
 }
 
@@ -157,7 +170,7 @@ for (const decision of ["HOLD", "REJECT"]) {
     body.decision = decision;
     body.paysOut = false;
     body.amounts.payableVnd = "0";
-    const { reader } = await fixture(t, { body });
+    const { reader } = await fixture(t, { body: sealDecision(body) });
     await rejects(reader, 409, "DECISION_NOT_PAYABLE");
   });
 }
@@ -216,4 +229,66 @@ test("default client reads DECISION_URL", async (t) => {
   process.env.DECISION_URL = url;
   await new DecisionReader().read(expected, "token");
   assert.equal(calls.length, 1);
+});
+
+for (const [name, change] of Object.entries({
+  "missing facts hash": (body) => {
+    delete body.reproducibility.factsSha256;
+  },
+  "invalid facts hash": (body) => {
+    body.reproducibility.factsSha256 = "bad";
+  },
+  "missing evidence": (body) => {
+    delete body.facts.evidence;
+  },
+  "missing reason": (body) => {
+    delete body.reasonCode;
+  },
+})) {
+  test(`refuses ${name}`, async (t) => {
+    const body = result();
+    change(body);
+    const { reader } = await fixture(t, { body });
+    await rejects(reader, 502, "UPSTREAM_ERROR");
+  });
+}
+
+test("detects a well-formed but incorrect decision hash", async (t) => {
+  const body = result();
+  body.reproducibility.decisionSha256 = "0".repeat(64);
+  const { reader } = await fixture(t, { body });
+  await rejects(reader, 502, "DECISION_HASH_MISMATCH");
+});
+
+for (const field of ["decisionSha256", "factsSha256"]) {
+  test(`rejects a ${field} reference belonging to another evaluation`, async (t) => {
+    const { reader } = await fixture(t);
+    await assert.rejects(
+      reader.read({ ...expected, [field]: "0".repeat(64) }, "token"),
+      (error) => {
+        assert.equal(error.getStatus(), 409);
+        assert.match(JSON.stringify(error.getResponse()), /DECISION_CHANGED/);
+        return true;
+      },
+    );
+  });
+}
+
+test("reads latest with all matching references but cannot establish an Execution lock", async (t) => {
+  const body = result();
+  const { reader, calls } = await fixture(t, { body });
+  const found = await reader.read(
+    { ...expected, ...body.reproducibility },
+    "token",
+  );
+  assert.equal(found.evaluationId, expected.evaluationId);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "GET");
+});
+
+test("digest matches reference calculated by Decision main decision_digest", () => {
+  assert.equal(
+    result().reproducibility.decisionSha256,
+    "213fa8755032141de0a3ec02823185647aaa0a55e8ae4dc83c292d52036fea63",
+  );
 });

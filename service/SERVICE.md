@@ -160,3 +160,29 @@ Những gì làm khác hoặc tốt hơn bản cũ, và vì sao (dùng cho báo 
   trạng thái + bù trừ, và nguồn members/duty. Chưa chạy liên service trên môi trường triển khai.
 
 Chi tiết kiểm thử và yêu cầu tiếp theo: docs/bao-cao/TV5.md và service/integration/TV4_FOLLOWUP.md.
+
+## Phase 2.5 — xác minh read integration
+
+PR #7 vẫn mở tại commit 311f893; origin/main Payment vẫn 25e66ba. Tiếp tục trên cùng nhánh,
+main là tổ tiên của HEAD nên không có merge/cherry-pick hay nhánh mới. Giữ toàn bộ Phase 2.4.
+
+- DecisionReader bổ sung kiểm factsSha256 bắt buộc và các trường dùng trong digest. Đối chiếu
+  decisionSha256 ở reproducibility với SHA-256 canonical của đúng tập trường được OpenAPI và
+  Decision persistence.py công bố, gồm evaluationId, quyết định, số chi/phạt và evidence.
+  Đây là kiểm toàn vẹn response, không tính tiền phạt, không chạy engine hoặc xác nhận reservation.
+- factsSha256 chỉ kiểm định dạng hoặc đối chiếu tham chiếu đáng tin cậy nếu có; không tái tính từ
+  facts trong response vì đó không phải nguyên gói SCW_MILESTONE_FACTS_V1 đầu vào.
+- Khi có evaluationId kỳ vọng, GET latest phải trả đúng ID đó. Tham chiếu decision/facts hash
+  khác trả 409 DECISION_CHANGED. Preflight hiện chưa có evaluationId do Execution ghim, không
+  tuyên bố đã xác minh current evaluation xuyên service hoặc atomic snapshot.
+- Sai ID mốc/hợp đồng/plannedVnd trả 502 với mã DECISION_MILESTONE_MISMATCH,
+  DECISION_CONTRACT_MISMATCH, DECISION_PLANNED_AMOUNT_MISMATCH. Digest sai trả 502
+  DECISION_HASH_MISMATCH. Thiếu trường bắt buộc không tự điền, vẫn 502 UPSTREAM_ERROR.
+- Không giả định hash nằm trong event decision.made; không sửa consumer hoặc adapter facts.
+- Main Execution chưa có route members hoặc summary. Không dùng API dự kiến, không suy thành
+  viên từ pending.subject. Chỉ chuẩn bị tham chiếu nội bộ của Decision, chưa tạo members adapter.
+- Giữ MILESTONE_ID_VERIFIED=false. Không gọi POST /payment-orders trong Phase 2.5. Không chạy
+  pnpm test toàn bộ vì suite cũ có POST tạo lệnh với FakeSource; chỉ chạy các suite đọc an toàn.
+
+Kết quả runtime và các giới hạn stack local nằm ở docs/bao-cao/TV5.md. Nội dung hash chỉ được kiểm
+định dạng ở Phase 2.4 (mục trên); Phase 2.5 bổ sung tái tính decisionSha256 như mô tả tại đây.
