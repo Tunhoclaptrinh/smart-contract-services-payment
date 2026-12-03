@@ -237,3 +237,13 @@ Kết quả runtime và các giới hạn stack local nằm ở docs/bao-cao/TV5
   idempotency, unique index, transaction, Decision hoặc Execution.
 - Test stand-in chứng minh HTTP contract và runtime source call sequence; chưa có kiểm thử qua
   gateway/deployed Execution runtime trong môi trường này.
+
+## Phase 2.7.1 — nhất quán sequence từ Execution
+
+- ExecutionReader yêu cầu sequence là số nguyên an toàn dương ở cả API chi tiết mốc và contract.
+  Nếu hai giá trị hợp lệ nhưng khác nhau, trả 502 `MILESTONE_SEQUENCE_MISMATCH` trước khi gọi
+  eligibility, Members hoặc Decision. Thiếu trường hoặc sai kiểu trả 502 `UPSTREAM_ERROR`; không
+  ép kiểu hay suy đoán sequence.
+- ExecutionMembersReader được gọi trong read snapshot runtime; assignment vẫn chỉ là metadata,
+  không cấp quyền. Regression tests dùng HTTP stand-in, gồm ID import `APP-HTTP-1:1` và các ca
+  mismatch/malformed sequence; không phải kiểm thử E2E với Execution triển khai thật.

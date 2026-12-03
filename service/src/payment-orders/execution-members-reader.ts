@@ -53,10 +53,7 @@ function member(value: unknown): ExecutionMember {
   };
 }
 
-/**
- * Reads the proposed Execution members route. This adapter is deliberately not wired into the
- * runtime source until the route and its null-scope semantics are published on Execution main.
- */
+/** Reads Execution members for the runtime read snapshot; assignment data never grants permission. */
 export class ExecutionMembersReader {
   constructor(
     private readonly client = ServiceClient.fromEnv("execution", {
