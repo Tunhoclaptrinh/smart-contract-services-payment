@@ -12,7 +12,7 @@ import {
 } from "@sc/nest-common";
 import {
   PayableMilestoneSource,
-  UnavailablePayableMilestoneSource,
+  ReadOnlyPayableMilestoneSource,
 } from "./payment-orders/payable-milestone-source";
 import { PaymentOrdersController } from "./payment-orders/payment-orders.controller";
 import { PaymentOrdersService } from "./payment-orders/payment-orders.service";
@@ -42,7 +42,7 @@ export function paymentModule(source: PayableMilestoneSource): Type<unknown> {
 }
 
 export function startPaymentService(
-  source: PayableMilestoneSource = new UnavailablePayableMilestoneSource(),
+  source: PayableMilestoneSource = new ReadOnlyPayableMilestoneSource(),
 ): Promise<INestApplication> {
   return bootstrapService({
     module: paymentModule(source),

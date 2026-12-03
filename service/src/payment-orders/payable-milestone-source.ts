@@ -1,6 +1,8 @@
 import { Injectable, ServiceUnavailableException } from "@nestjs/common";
 import type { Actor } from "@sc/nest-common";
 import type { Decision, PaymentMember } from "./payment-order";
+import { ExecutionReader } from "./execution-reader";
+import { DecisionReader } from "./decision-reader";
 
 /** Everything about a milestone that a payment order is built from. None of it comes from the web. */
 export interface PayableMilestone {
@@ -27,11 +29,39 @@ export interface ConfirmRequest {
 
 /**
  * Saga S4, steps before the order exists: execution marks the milestone `PAYMENT_REQUESTED` and
- * decision confirms the current decision. Neither contract is agreed yet, so there is no HTTP
- * adapter; one replaces `UnavailablePayableMilestoneSource` when they are.
+ * decision confirms the current decision. The read-only adapter cannot supply this confirmation:
+ * execution still needs reservation, compensation and a members response.
  */
 export abstract class PayableMilestoneSource {
   abstract confirm(request: ConfirmRequest): Promise<PayableMilestone>;
+}
+
+/** Reads real dependencies, but never confirms S4 until reservation and members exist. */
+export class ReadOnlyPayableMilestoneSource extends PayableMilestoneSource {
+  constructor(
+    private readonly execution = new ExecutionReader(),
+    private readonly decisions = new DecisionReader(),
+  ) {
+    super();
+  }
+
+  async confirm({
+    milestoneId,
+    actor,
+    token,
+  }: ConfirmRequest): Promise<PayableMilestone> {
+    const { milestone } = await this.execution.read(milestoneId, actor, token);
+    await this.decisions.read(
+      {
+        milestoneId: milestone.id,
+        contractId: milestone.contractId,
+        plannedVnd: milestone.plannedVnd,
+      },
+      token,
+    );
+    // Read success does not supply members, pin an evaluation or reserve the milestone.
+    throw new ServiceUnavailableException("UPSTREAM_UNAVAILABLE");
+  }
 }
 
 /** Refuses every request: no order is ever created from data nobody confirmed. */
