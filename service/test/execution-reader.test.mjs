@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { BaseService, ServiceClient, auditContext } from "@sc/nest-common";
+import { sealDecision } from "./decision-fixture.mjs";
 import executionModule from "../dist/payment-orders/execution-reader.js";
 import decisionModule from "../dist/payment-orders/decision-reader.js";
 import sourceModule from "../dist/payment-orders/payable-milestone-source.js";
@@ -58,11 +59,16 @@ function data(id = "MS0415") {
       evaluationId: "41173012-b6dc-486d-b35b-bce069d440d7",
       decision: "RELEASE",
       paysOut: true,
+      reasonCode: "PAYMENT_READY",
+      ruleId: "release",
+      milestoneStatus: "ELIGIBLE_FOR_PAYMENT",
+      facts: { evidence: ["proof-1"] },
       persisted: true,
       dryRun: false,
       amounts: { plannedVnd: "101", payableVnd: "101", penaltyVnd: "0" },
       reproducibility: {
         decisionSha256: "a".repeat(64),
+        factsSha256: "c".repeat(64),
         ruleSet: { id: "rs-1", version: "BTL-2026-v1", sha256: "b".repeat(64) },
       },
     },
@@ -75,6 +81,7 @@ async function fixture(
   { id = "MS0415", change = () => {}, failure, delay = 0 } = {},
 ) {
   const body = data(id);
+  sealDecision(body.decision);
   change(body);
   const calls = [];
   const routes = [
@@ -167,6 +174,7 @@ test("PENALTY is read but cannot confirm S4", async (t) => {
       b.decision.decision = "PENALTY";
       b.decision.amounts.payableVnd = "91";
       b.decision.amounts.penaltyVnd = "10";
+      sealDecision(b.decision);
     },
   });
   await rejected(f.source.confirm(f.request), 503, "UPSTREAM_UNAVAILABLE");
@@ -348,7 +356,13 @@ const invalid = {
 for (const [name, [step, change]] of Object.entries(invalid)) {
   test(`rejects invalid ${name}`, async (t) => {
     const f = await fixture(t, { change });
-    await rejected(f.source.confirm(f.request), 502, "UPSTREAM_ERROR");
+    const code =
+      name === "decision milestone"
+        ? "DECISION_MILESTONE_MISMATCH"
+        : name === "planned amount mismatch"
+          ? "DECISION_PLANNED_AMOUNT_MISMATCH"
+          : "UPSTREAM_ERROR";
+    await rejected(f.source.confirm(f.request), 502, code);
     assert.equal(f.calls.length, step + 1);
     assert.ok(f.calls.every((c) => c.method === "GET"));
   });
@@ -394,6 +408,7 @@ test("HOLD cannot become a confirmation", async (t) => {
       b.decision.decision = "HOLD";
       b.decision.paysOut = false;
       b.decision.amounts.payableVnd = "0";
+      sealDecision(b.decision);
     },
   });
   await rejected(f.source.confirm(f.request), 409, "DECISION_NOT_PAYABLE");

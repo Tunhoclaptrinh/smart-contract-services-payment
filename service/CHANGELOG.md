@@ -14,3 +14,10 @@ cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 - Nguồn mặc định đọc upstream thật nhưng luôn giữ chặn S4: eligibility false trả 409, đọc đủ vẫn 503; không ghi lệnh mới.
 - Thêm test HTTP contract và test OrdersService/Repository, cập nhật OpenAPI, báo cáo TV5 và yêu cầu TV4.
 - Không đổi engine, Execution, chassis, idempotency, index hoặc cờ frontend.
+
+## 2026-12-03 — Phase 2.5: hoàn thiện kiểm chứng đọc
+
+- Kiểm factsSha256 và tái tính decisionSha256 theo public contract; không chấm lại hoặc tự tính tiền.
+- Bổ sung mã lỗi mismatch rõ ràng và đối chiếu hash/evaluation tham chiếu khi có; chưa có pin từ Execution.
+- Cập nhật test stand-in, hash tham chiếu từ Decision main và báo cáo runtime thật riêng biệt.
+- Không tạo lệnh, không POST payment-orders, không thay engine, quyền, demo, chassis hoặc frontend.
