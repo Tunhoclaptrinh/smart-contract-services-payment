@@ -1,5 +1,48 @@
 # TV5 — Phase 2.4, ngày 03/12/2026
 
+## Phase 2.5.2 — Tích hợp Execution Members vào read snapshot
+
+### Git và nguồn API
+
+- Trước sửa: worktree Payment `worktrees/tv5-payment-phase24` sạch, branch
+  `feat/tv5-payment-phase24`, HEAD `67dba8b`; commit Phase 2.5.1 được giữ nguyên. Đã tạo inventory
+  backup workspace ở `tv5-backup-phase252/`.
+- Fetch Payment xong, `origin/main` của Payment là `e65c287e199817022bceff3a82dae84d2d753bc9`.
+  Đồng bộ commit đó vào nhánh TV5 bằng merge `7ab3ea6c03d1779ed0454ae1b0e3792699afd0b0`;
+  không reset/force và không merge PR.
+- Execution là repo khác: `origin/main` vẫn `afe30013dbe5d1411308c3bce61a6b959e6c255c`.
+  API Members/OpenAPI nằm trên `feat/execution-members` tại
+  `3527e27b546847b04ea0f0fe2078b0a38ad09f77`, chưa phải tổ tiên của Execution `origin/main`.
+  Không sửa repo Execution.
+
+### Tích hợp đã làm
+
+- Thêm read snapshot composer ghép GET milestone/contract/eligibility, Members theo contractId,
+  và Decision theo milestoneId bằng bearer token hiện hành. Reader Members chuyển tiếp
+  `x-request-id`, URL-encode contractId, không retry; contractId mismatch bị từ chối.
+- Read snapshot giữ nguyên mọi dòng thành viên và các trường `userId`, `side`, `duty`, `milestones`
+  (kể cả null/thứ tự/nhiều duty). Phân loại scope dùng sequence của milestone: BUYER khớp là
+  ASSIGNED; sequence không có là NOT_ASSIGNED; `milestones: null` là SCOPE_UNKNOWN. SUPPLIER không
+  được phân loại thành BUYER assignment.
+- Assignment chỉ là metadata phân công, không cấp `payments:transfer`, không thay guard hiện có,
+  không suy diễn từ duty hoặc pending. Vì route chưa có trên Execution main, runtime `confirm`
+  chưa gọi Members; sau các lần đọc hiện có vẫn trả 503. Không tạo Order/reservation hay gọi POST.
+
+### Kiểm chứng và giới hạn
+
+- API Members được đối chiếu với OpenAPI và commit TV4. Kiểm thử dùng HTTP stand-in vì route chưa
+  có trên Execution main; chưa kiểm chứng runtime thật/E2E liên service.
+- Bốn suite GET-only (`execution-members-reader`, `execution-reader`, `decision-reader`,
+  `payment-read`): **124 pass, 0 fail**. Có BUYER EXECUTOR/APPROVER/REPRESENTATIVE, SUPPLIER,
+  nhiều duty, null duty/scope, sequence match/mismatch, response lỗi/malformed, timeout, token và
+  request ID. Lần chạy sandbox đầu bị `EPERM` khi bind loopback; chạy lại với loopback access đạt.
+- Typecheck, lint, format check, build, `check:base`, `check:docs` và parse YAML của Payment OpenAPI
+  cùng TV4 branch OpenAPI: đạt. Full `pnpm test` chưa chạy vì repo có HTTP test POST
+  `/payment-orders`; không chạy để giữ đúng giới hạn phase.
+- Dependency còn thiếu: TV4 cần đưa route/OpenAPI lên Execution main và xác minh runtime quyền
+  `contracts:read`, phạm vi hợp đồng, 403/404/timeout. Chưa có API S4 để khóa/đối soát/hoàn tác,
+  cũng chưa có `evaluationId` hiện hành được đồng bộ từ Execution/decision.made; đây là chặn tạo lệnh.
+
 ## Phase 2.5.1 — Members read hardening
 
 ### Git, base và bảo toàn

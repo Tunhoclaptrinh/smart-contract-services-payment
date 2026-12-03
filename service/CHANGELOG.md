@@ -28,3 +28,11 @@ cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 - Thêm phân loại assignment BUYER theo sequence; null scope là unknown, duty không cấp quyền.
 - Execution main chưa có route/OpenAPI Members; reader chưa được wire vào runtime.
 - Giữ nguyên authorization guard, PaymentOrder schema, Decision và S3/S4.
+
+## 2026-12-03 — Phase 2.5.2: ghép Members vào read snapshot
+
+- Thêm read snapshot composer ghép Members theo contractId với milestone, buyer organization và
+  persisted Decision; giữ nguyên fields/scope, assignment chỉ là metadata phân công.
+- Runtime confirm chưa gọi Members cho tới khi route có trên Execution main; xác nhận ghi vẫn 503.
+  Không gọi POST /payment-orders hoặc reservation.
+- TV4 route hiện chỉ có ở branch `feat/execution-members`; test dùng HTTP stand-in, chưa runtime E2E.

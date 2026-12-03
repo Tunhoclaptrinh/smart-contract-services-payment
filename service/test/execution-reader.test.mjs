@@ -7,12 +7,14 @@ import { BaseService, ServiceClient, auditContext } from "@sc/nest-common";
 import { sealDecision } from "./decision-fixture.mjs";
 import executionModule from "../dist/payment-orders/execution-reader.js";
 import decisionModule from "../dist/payment-orders/decision-reader.js";
+import membersModule from "../dist/payment-orders/execution-members-reader.js";
 import sourceModule from "../dist/payment-orders/payable-milestone-source.js";
 import ordersModule from "../dist/payment-orders/payment-orders.service.js";
 import { actor, sandbox, storage, serve } from "./helpers.mjs";
 
 const { ExecutionReader } = executionModule;
 const { DecisionReader } = decisionModule;
+const { ExecutionMembersReader } = membersModule;
 const { ReadOnlyPayableMilestoneSource } = sourceModule;
 const { PaymentOrdersService } = ordersModule;
 
@@ -53,6 +55,17 @@ function data(id = "MS0415") {
       status: milestone.status,
       eligible: true,
     },
+    members: {
+      contractId,
+      members: [
+        {
+          userId: "u-finance",
+          side: "BUYER",
+          duty: "APPROVER",
+          milestones: [1],
+        },
+      ],
+    },
     decision: {
       milestoneId: id,
       contractId,
@@ -84,17 +97,31 @@ async function fixture(
   sealDecision(body.decision);
   change(body);
   const calls = [];
-  const routes = [
+  const snapshotRoutes = [
     `/api/v1/milestones/${encodeURIComponent(id)}`,
     `/api/v1/executions/${encodeURIComponent(data(id).milestone.contractId)}`,
     `/api/v1/milestones/${encodeURIComponent(id)}/payment-eligibility`,
+    `/api/v1/executions/${encodeURIComponent(data(id).milestone.contractId)}/members`,
     `/api/v1/decisions/${encodeURIComponent(id)}`,
   ];
-  const values = [body.milestone, body.detail, body.eligibility, body.decision];
+  const confirmRoutes = [
+    snapshotRoutes[0],
+    snapshotRoutes[1],
+    snapshotRoutes[2],
+    snapshotRoutes[4],
+  ];
+  const values = [
+    body.milestone,
+    body.detail,
+    body.eligibility,
+    body.members,
+    body.decision,
+  ];
   const server = createServer((req, res) => {
-    const index = routes.indexOf(req.url);
+    const index = snapshotRoutes.indexOf(req.url);
+    const requestIndex = calls.length;
     calls.push({ method: req.method, url: req.url, headers: req.headers });
-    const fails = failure?.step === index;
+    const fails = failure?.step === requestIndex;
     const timer = setTimeout(
       () => {
         res.writeHead(fails ? failure.status : index < 0 ? 404 : 200, {
@@ -125,13 +152,23 @@ async function fixture(
   const source = new ReadOnlyPayableMilestoneSource(
     reader,
     new DecisionReader(client("decision")),
+    new ExecutionMembersReader(client("execution")),
   );
   const request = {
     milestoneId: id,
     actor: actor(),
     token: "buyer-finance-token",
   };
-  return { body, calls, routes, reader, source, request, base };
+  return {
+    body,
+    calls,
+    snapshotRoutes,
+    confirmRoutes,
+    reader,
+    source,
+    request,
+    base,
+  };
 }
 
 async function rejected(promise, status, code) {
@@ -155,7 +192,7 @@ for (const id of ["MS0415", "APP-HTTP-1:1", "MS0020"]) {
     );
     assert.deepEqual(
       f.calls.map((c) => c.url),
-      f.routes,
+      f.confirmRoutes,
     );
     for (const call of f.calls) {
       assert.equal(call.method, "GET");
@@ -167,6 +204,43 @@ for (const id of ["MS0415", "APP-HTTP-1:1", "MS0020"]) {
     assert.equal(f.body.eligibility.milestoneId, id);
   });
 }
+
+test("composes member scope and persisted Decision without turning assignment into permission", async (t) => {
+  const f = await fixture(t);
+  const snapshot = await f.source.readSnapshot(f.request);
+  assert.equal(snapshot.milestoneId, f.request.milestoneId);
+  assert.equal(snapshot.contractId, f.body.milestone.contractId);
+  assert.equal(snapshot.organizationId, "org-buyer");
+  assert.equal(snapshot.sequence, 1);
+  assert.deepEqual(snapshot.members, f.body.members.members);
+  assert.equal(snapshot.actorAssignment, "ASSIGNED");
+  assert.equal(snapshot.decision.evaluationId, f.body.decision.evaluationId);
+  assert.deepEqual(
+    f.calls.map((call) => call.url),
+    f.snapshotRoutes,
+  );
+  assert.ok(f.calls.every((call) => call.method === "GET"));
+  assert.ok(
+    f.calls.every(
+      (call) => call.headers.authorization === "Bearer buyer-finance-token",
+    ),
+  );
+});
+
+test("composed snapshot keeps null duty and unknown milestone scope without defaulting to allowed", async (t) => {
+  const f = await fixture(t, {
+    change: (body) => {
+      body.members.members = [
+        { userId: "u-finance", side: "BUYER", duty: null, milestones: null },
+      ];
+    },
+  });
+  const snapshot = await f.source.readSnapshot(f.request);
+  assert.deepEqual(snapshot.members, [
+    { userId: "u-finance", side: "BUYER", duty: null, milestones: null },
+  ]);
+  assert.equal(snapshot.actorAssignment, "SCOPE_UNKNOWN");
+});
 
 test("preserves the canonical milestone sequence for a members-scope comparison", async (t) => {
   const f = await fixture(t);
@@ -492,7 +566,7 @@ test("default runtime source reads EXECUTION_URL and DECISION_URL but remains bl
     await rejected(source.confirm(f.request), 503, "UPSTREAM_UNAVAILABLE");
     assert.deepEqual(
       f.calls.map((c) => c.url),
-      f.routes,
+      f.confirmRoutes,
     );
   } finally {
     if (service) await service.close();

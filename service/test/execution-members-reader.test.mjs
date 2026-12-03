@@ -109,6 +109,44 @@ test("preserves null duty, null milestone scope, order, side, and unknown duty t
   assert.deepEqual(source[1].milestones, [3, 1]);
 });
 
+for (const duty of ["EXECUTOR", "APPROVER", "REPRESENTATIVE"]) {
+  test(`preserves BUYER ${duty} without deriving payment permission from duty`, async (t) => {
+    const { reader } = await fixture(t, {
+      body: { contractId, members: [member({ duty })] },
+    });
+    const snapshot = await reader.read(contractId, "token");
+    assert.equal(snapshot.members[0].duty, duty);
+    assert.equal(buyerAssignment(snapshot, "u-buyer", 1), "ASSIGNED");
+    // Assignment is only a sequence-scope result. This reader has no permission-granting API.
+    assert.equal("payments:transfer" in snapshot.members[0], false);
+  });
+}
+
+test("preserves multiple duties for the same user as distinct signed rows", async (t) => {
+  const rows = [
+    member({ duty: "EXECUTOR", milestones: [1] }),
+    member({ duty: "APPROVER", milestones: [2] }),
+  ];
+  const { reader } = await fixture(t, {
+    body: { contractId, members: rows },
+  });
+  const snapshot = await reader.read(contractId, "token");
+  assert.deepEqual(snapshot.members, rows);
+  assert.equal(buyerAssignment(snapshot, "u-buyer", 1), "ASSIGNED");
+  assert.equal(buyerAssignment(snapshot, "u-buyer", 2), "ASSIGNED");
+  assert.equal(buyerAssignment(snapshot, "u-buyer", 3), "NOT_ASSIGNED");
+});
+
+test("preserves SUPPLIER role and never counts it as a BUYER milestone assignment", async (t) => {
+  const row = member({ side: "SUPPLIER", duty: "REPRESENTATIVE" });
+  const { reader } = await fixture(t, {
+    body: { contractId, members: [row] },
+  });
+  const snapshot = await reader.read(contractId, "token");
+  assert.deepEqual(snapshot.members, [row]);
+  assert.equal(buyerAssignment(snapshot, "u-buyer", 1), "NOT_ASSIGNED");
+});
+
 for (const [status, code] of [
   [403, "CONTRACT_ACCESS_DENIED"],
   [403, "PERMISSION_DENIED"],
