@@ -9,8 +9,9 @@ info:
     business `code`. Money is a canonical string of whole VND (`scw:money-vnd:v1`).
 
 
-    **Status: first increment.** Creating an order needs execution (milestone lock) and decision
-    (current decision); neither contract is agreed, so the deployed service answers
+    **Status: integration preparation.** A standalone reader supports persisted Decision responses
+    from GET /decisions/{milestoneId}; it is not wired into order creation. Execution still lacks
+    an agreed reservation/compensation contract, so the deployed service answers
     `503 UPSTREAM_UNAVAILABLE` and creates nothing. Approval, retry and bank callbacks are not
     served yet.
 servers:

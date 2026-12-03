@@ -23,6 +23,7 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | `main.ts` | Khởi động: `startPaymentService()` |
 | `app.ts` | Module của service (controller, provider, guard) và `bootstrapService`; nhận nguồn mốc được chi để test thay |
 | `storage.ts` | Index duy nhất "một mốc một lệnh" trên PostgreSQL; chỉ nhận `file` (dev, test) và `postgres` |
+| `payment-orders/decision-reader.ts` | Adapter GET Decision qua ServiceClient: kiểm persisted, ID, tiền và hash; chưa nối nguồn tạo lệnh vì thiếu hợp đồng khóa mốc của Execution |
 | `payment-orders/milestone-id.ts` | Quy tắc `milestoneId`: không rỗng, không khoảng trắng đầu cuối, tối đa 2000 byte, không NUL hay surrogate lẻ |
 | `payment-orders/payment-order.ts` | Kiểu lệnh chi, trạng thái, `isPayableDecision` (BR-B10), phần lộ ra ngoài |
 | `payment-orders/payable-milestone-source.ts` | Cổng lấy mốc được chi (execution, decision); bản mặc định từ chối 503 vì hợp đồng chưa chốt |
@@ -132,3 +133,31 @@ Những gì làm khác hoặc tốt hơn bản cũ, và vì sao (dùng cho báo 
 - Tiền là chuỗi đồng nguyên, lưu đúng như decision trả, không đổi đơn vị, không làm tròn.
 - Lệnh, nhật ký và sự kiện ghi trong cùng một giao dịch (outbox).
 - `Idempotency-Key` cho yêu cầu tạo lệnh.
+
+## Tích hợp TV5 ngày 03/12/2026
+
+`DecisionReader` đọc `GET /decisions/{milestoneId}` từ `DECISION_URL` (URL gốc, không gồm
+`/api/v1`). Chỉ đọc quyết định đã lưu (`persisted:true`, `dryRun:false`), chuyển tiếp Bearer token
+người dùng và `x-request-id` qua audit context của ServiceClient. Timeout 3000 ms, không retry.
+Không gọi `POST /evaluations`, không đọc database Decision và không tính lại số tiền.
+
+Đầu vào nội bộ `DecisionExpectation` gồm milestoneId, contractId và evaluationId mà bên gọi
+phải xác minh trước. Đây không phải hợp đồng API Execution mới. Chưa có endpoint Execution
+cung cấp reservation và evaluationId được ghim nên chưa tạo bên gọi runtime.
+
+Adapter lấy hash ở `reproducibility.decisionSha256`, kiểm định dạng SHA-256; chưa tái tính hash.
+Kiểm mọi số tiền nguyên đồng trong giới hạn, payable + penalty = planned; RELEASE có penalty 0.
+HOLD/REJECT trả 409 `DECISION_NOT_PAYABLE`; evaluationId đã đổi trả 409 `DECISION_CHANGED`.
+Sai hình dạng, ID mốc/hợp đồng, hash hoặc tiền trả 502 `UPSTREAM_ERROR`.
+ServiceClient giữ nguyên 4xx, chuyển lỗi hạ tầng thành 502/503/504 và giữ mã lỗi tương ứng.
+Đây là hành vi của adapter độc lập, chưa mở rộng endpoint Payment hiện tại.
+
+Quyền đọc Decision là `engine:read`, theo tổ chức đã lưu quyết định. Kết quả do Execution
+chấm bằng token tổ chức nhà cung cấp sẽ không tự hiện cho token bên mua: cần TV4 thống nhất
+ngữ cảnh người gọi. Không nới quyền hoặc giả danh service để vượt kiểm tra này.
+
+Nguồn mặc định vẫn là `UnavailablePayableMilestoneSource`. Không dùng riêng API
+`GET /milestones/{id}/payment-eligibility` làm xác nhận S4: API chỉ đọc, không khóa trạng thái,
+không trả evaluationId, không có hợp đồng mở khóa/bù trừ. Frontend giữ
+`MILESTONE_ID_VERIFIED=false`. Chi tiết phối hợp và bằng chứng kiểm thử ở
+`docs/bao-cao/TV5.md` và `service/integration/TV4_REQUEST.md`.
