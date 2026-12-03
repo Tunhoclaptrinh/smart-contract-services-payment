@@ -222,6 +222,88 @@ test("composes member scope and persisted Decision without turning assignment in
   );
 });
 
+test("accepts equal milestone sequences from detail and contract before composing the snapshot", async (t) => {
+  const f = await fixture(t);
+  const snapshot = await f.source.readSnapshot(f.request);
+  assert.equal(snapshot.sequence, f.body.milestone.sequence);
+  assert.equal(snapshot.sequence, f.body.detail.milestones[0].sequence);
+  assert.equal(snapshot.actorAssignment, "ASSIGNED");
+  assert.equal(f.calls.length, 5);
+});
+
+test("rejects a sequence mismatch before reading Members or Decision", async (t) => {
+  const f = await fixture(t, {
+    change: (body) => {
+      body.detail.milestones[0].sequence = 2;
+    },
+  });
+  await rejected(
+    f.source.readSnapshot(f.request),
+    502,
+    "MILESTONE_SEQUENCE_MISMATCH",
+  );
+  assert.deepEqual(
+    f.calls.map((call) => call.url),
+    f.snapshotRoutes.slice(0, 2),
+  );
+  assert.ok(f.calls.every((call) => call.method === "GET"));
+});
+
+for (const [name, change, expectedCalls] of [
+  [
+    "detail sequence missing",
+    (body) => {
+      delete body.milestone.sequence;
+    },
+    1,
+  ],
+  [
+    "contract sequence missing",
+    (body) => {
+      delete body.detail.milestones[0].sequence;
+    },
+    2,
+  ],
+  [
+    "detail sequence has wrong type",
+    (body) => {
+      body.milestone.sequence = "1";
+    },
+    1,
+  ],
+  [
+    "contract sequence has wrong type",
+    (body) => {
+      body.detail.milestones[0].sequence = "1";
+    },
+    2,
+  ],
+]) {
+  test(`rejects ${name} without guessing or reading Members/Decision`, async (t) => {
+    const f = await fixture(t, { change });
+    await rejected(f.source.readSnapshot(f.request), 502, "UPSTREAM_ERROR");
+    assert.equal(f.calls.length, expectedCalls);
+    assert.ok(f.calls.every((call) => call.method === "GET"));
+    assert.ok(
+      f.calls.every(
+        (call) =>
+          !call.url.includes("/members") && !call.url.includes("/decisions/"),
+      ),
+    );
+  });
+}
+
+test("keeps the canonical imported milestone ID with a colon when sequences match", async (t) => {
+  const f = await fixture(t, { id: "APP-HTTP-1:1" });
+  const snapshot = await f.source.readSnapshot(f.request);
+  assert.equal(snapshot.milestoneId, "APP-HTTP-1:1");
+  assert.equal(snapshot.sequence, 1);
+  assert.ok(
+    f.calls.some((call) => call.url === "/api/v1/decisions/APP-HTTP-1%3A1"),
+  );
+  assert.ok(f.calls.every((call) => call.method === "GET"));
+});
+
 test("composed snapshot keeps null duty and unknown milestone scope without defaulting to allowed", async (t) => {
   const f = await fixture(t, {
     change: (body) => {

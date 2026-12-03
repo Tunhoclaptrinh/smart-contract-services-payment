@@ -117,6 +117,8 @@ export class ExecutionReader {
     const matches = detail.milestones.filter((row) => object(row).id === id);
     if (matches.length !== 1) throw new BadGatewayException("UPSTREAM_ERROR");
     const linked = milestone(matches[0]);
+    if (linked.sequence !== item.sequence)
+      throw new BadGatewayException("MILESTONE_SEQUENCE_MISMATCH");
     if (
       linked.contractId !== item.contractId ||
       linked.plannedVnd !== item.plannedVnd

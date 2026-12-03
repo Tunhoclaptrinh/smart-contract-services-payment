@@ -142,7 +142,9 @@ paths:
             }
         "502":
           description: >
-            `UPSTREAM_ERROR`: required fields or amounts are invalid. `DECISION_MILESTONE_MISMATCH`,
+            `UPSTREAM_ERROR`: required fields or amounts are invalid. `MILESTONE_SEQUENCE_MISMATCH`:
+            Execution's milestone detail sequence differs from the sequence in its contract snapshot.
+            `DECISION_MILESTONE_MISMATCH`,
             `DECISION_CONTRACT_MISMATCH` or `DECISION_PLANNED_AMOUNT_MISMATCH`: Decision does not
             match the Execution reference. `DECISION_HASH_MISMATCH`: the stored decision hash does
             not match the documented digest of the returned evaluation. factsSha256 is checked
