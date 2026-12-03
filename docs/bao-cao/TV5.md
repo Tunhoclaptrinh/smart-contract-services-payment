@@ -1,5 +1,43 @@
 # TV5 — Phase 2.4, ngày 03/12/2026
 
+## Phase 2.6 — Members runtime read integration
+
+### Git và nguồn API
+
+- Trước sửa Payment worktree sạch tại branch `feat/tv5-payment-phase24`, HEAD
+  `36014a34d7d0473146aa68f261a0b3f866db607f`; commit Phase 2.5.2 được bảo toàn.
+- Fetch Payment: `origin/main=e65c287e199817022bceff3a82dae84d2d753bc9`; đã là tổ tiên HEAD.
+  Fetch Execution: `origin/main=7141aee1ce9588398396793b422f99fbdb1c3c0b`, chứa merge Members
+  `448034d23540d256e508ba23dddc0b169990e469`. Không sửa Execution.
+
+### Runtime read path
+
+- `ReadOnlyPayableMilestoneSource.confirm` gọi `readSnapshot`, hiện đọc Execution milestone,
+  contract, eligibility, Members theo contractId, rồi Decision. Members response contractId được
+  đối chiếu contract của milestone; Decision tiếp tục khớp milestoneId, contractId, plannedVnd.
+- Members API chạy qua `ExecutionMembersReader`/`ServiceClient` bằng Bearer token và request ID
+  hiện có. Các dòng `userId`, side, duty, milestones và thứ tự được giữ nguyên. Assignment dùng
+  BUYER + canonical sequence; SUPPLIER/không khớp/user không có là NOT_ASSIGNED; null scope là
+  SCOPE_UNKNOWN. Duty không cấp quyền. SCOPE_UNKNOWN không xác nhận phân công.
+- Sau khi đọc hợp lệ, `confirm` vẫn trả 503. Chưa reservation, compensation, cancellation hoặc
+  evaluation pin; không tạo Payment Order. `MILESTONE_ID_VERIFIED=false`.
+
+### Kiểm thử và giới hạn
+
+- `execution-members-reader` + `execution-reader`: **89 pass, 0 fail**. HTTP stand-in xác nhận route,
+  thứ tự đọc, Bearer token/request ID, BUYER/SUPPLIER, nhiều duty, matched/mismatched sequence,
+  null scope, 403/404/timeout và upstream 503.
+- `pnpm test`: thành công; Payment service suite **236 pass, 3 skip, 0 fail**. Ba test cần
+  `DATABASE_URL` bị skip trong môi trường này; API smoke cũng đạt. Không có `DATABASE_URL` hay
+  `BUS_URL` trong môi trường chạy.
+- Typecheck, lint, format check, build, `check:base`, `check:docs`, Payment OpenAPI YAML parse và
+  xác nhận OpenAPI Members trên Execution main: đạt.
+- Kiểm tra health loopback trên gateway/service ports 3000/3005/3006/3007 không thấy runtime đang
+  chạy. Vì vậy chưa kiểm thử qua gateway hoặc deployed Execution; các kiểm tra Members dùng
+  stand-in, không tuyên bố E2E.
+- Chưa cần API Members bổ sung từ TV4. S4 vẫn chờ API reservation/compensation/cancellation và
+  cơ chế xác nhận evaluation hiện hành từ Execution/Decision.
+
 ## Phase 2.5.2 — Tích hợp Execution Members vào read snapshot
 
 ### Git và nguồn API

@@ -25,7 +25,7 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | `storage.ts` | Index duy nhất "một mốc một lệnh" trên PostgreSQL; chỉ nhận `file` (dev, test) và `postgres` |
 | `payment-orders/milestone-id.ts` | Quy tắc `milestoneId`: không rỗng, không khoảng trắng đầu cuối, tối đa 2000 byte, không NUL hay surrogate lẻ |
 | `payment-orders/payment-order.ts` | Kiểu lệnh chi, trạng thái, `isPayableDecision` (BR-B10), phần lộ ra ngoài |
-| `payment-orders/payable-milestone-source.ts` | Nguồn mặc định ReadOnlyPayableMilestoneSource: ghép Execution/Members/Decision thành snapshot chỉ đọc nhưng luôn chặn trước khi tạo lệnh; giữ nguồn Unavailable để kiểm thử |
+| `payment-orders/payable-milestone-source.ts` | Nguồn mặc định ReadOnlyPayableMilestoneSource: đọc và ghép Execution/Members/Decision thành snapshot runtime chỉ đọc nhưng luôn chặn trước khi tạo lệnh; giữ nguồn Unavailable để kiểm thử |
 | `payment-orders/execution-reader.ts` | GET mốc, hợp đồng và eligibility qua ServiceClient; kiểm ID, cấu trúc, tiền, sequence, bên mua và snapshot |
 | `payment-orders/execution-members-reader.ts` | Reader GET Execution members; giữ nguyên duty/scope null, đối chiếu assignment theo sequence; gọi bằng token người dùng, không cấp quyền |
 | `payment-orders/decision-reader.ts` | GET quyết định đã lưu; kiểm ID, tiền, bộ luật/hash, không chấm lại và không xác nhận reservation |
@@ -50,11 +50,12 @@ sequenceDiagram
   alt eligible=false
     P-->>P: 409 MILESTONE_NOT_ELIGIBLE, không ghi lệnh
   else eligible=true
+    P->>E: GET /executions/{contractId}/members
     P->>D: GET /decisions/{id}
     alt HOLD/REJECT hoặc lỗi upstream
       D-->>P: lỗi 4xx hoặc 502/503/504
     else RELEASE/PENALTY hợp lệ
-      P-->>P: 503 UPSTREAM_UNAVAILABLE (chưa có S4 và members)
+      P-->>P: 503 UPSTREAM_UNAVAILABLE (chưa có reservation/compensation/pinned evaluation)
     end
   end
 ```
@@ -158,7 +159,7 @@ Những gì làm khác hoặc tốt hơn bản cũ, và vì sao (dùng cho báo 
 - Không thêm endpoint, không gọi POST /evaluations hoặc /payment-orders trên deployment; không sửa
   trạng thái mốc, không phát sự kiện giả. Frontend MILESTONE_ID_VERIFIED vẫn false và không sửa.
 - Còn thiếu: Execution gửi facts/nhận decision.made, evaluationId được ghim, API reservation + tra cứu
-  trạng thái + bù trừ. Members API chưa có trên Execution main nên chưa xác minh runtime liên service.
+  trạng thái + bù trừ. Members đã được nối vào runtime read path; chưa xác minh liên service qua gateway.
 
 Chi tiết kiểm thử và yêu cầu tiếp theo: docs/bao-cao/TV5.md và service/integration/TV4_FOLLOWUP.md.
 
@@ -217,3 +218,22 @@ Kết quả runtime và các giới hạn stack local nằm ở docs/bao-cao/TV5
   vẫn trả 503 `UPSTREAM_UNAVAILABLE`. Không reservation, không tạo Order, không gọi endpoint ghi.
 - TV4 API hiện nằm ở `feat/execution-members` commit `3527e27`; Execution `origin/main` vẫn
   `afe30013` và chưa có route trong OpenAPI. Tests dùng HTTP stand-in; chưa xác minh runtime thật.
+
+## Phase 2.6 — Members runtime read integration
+
+- Đã fetch xác nhận Execution `origin/main` chứa merge `448034d23540d256e508ba23dddc0b169990e469`
+  (main hiện tại `7141aee1ce9588398396793b422f99fbdb1c3c0b`). Payment main được đồng bộ tới
+  `e65c287e199817022bceff3a82dae84d2d753bc9` trước triển khai.
+- `ReadOnlyPayableMilestoneSource.confirm` nay gọi `readSnapshot`: Execution milestone/contract/
+  eligibility, GET Members bằng `ExecutionMembersReader`, rồi Decision. Members được ghép theo
+  contractId đã kiểm và sequence gốc của milestone; Authorization Bearer và request ID được
+  ServiceClient chuyển tiếp. Response sai contractId/schema bị từ chối.
+- Giữ nguyên `userId`, side, duty, milestones và thứ tự; nhiều duty là các dòng riêng. Chỉ BUYER
+  có sequence tương ứng được phân loại `ASSIGNED`; SUPPLIER/sequence không khớp/user vắng là
+  `NOT_ASSIGNED`; milestones null là `SCOPE_UNKNOWN`. Duty không thay `payments:transfer`.
+- Sau khi tất cả lượt đọc hợp lệ, confirm vẫn trả 503 `UPSTREAM_UNAVAILABLE`: chưa có reservation,
+  compensation/cancellation hoặc evaluation pin. 403/404/timeout/unavailability của Members được
+  giữ theo mapping ServiceClient. MILESTONE_ID_VERIFIED vẫn false; không thay đổi schema order,
+  idempotency, unique index, transaction, Decision hoặc Execution.
+- Test stand-in chứng minh HTTP contract và runtime source call sequence; chưa có kiểm thử qua
+  gateway/deployed Execution runtime trong môi trường này.

@@ -36,3 +36,13 @@ cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 - Runtime confirm chưa gọi Members cho tới khi route có trên Execution main; xác nhận ghi vẫn 503.
   Không gọi POST /payment-orders hoặc reservation.
 - TV4 route hiện chỉ có ở branch `feat/execution-members`; test dùng HTTP stand-in, chưa runtime E2E.
+
+## 2026-12-03 — Phase 2.6: nối Members vào runtime read path
+
+- ExecutionMembersReader được gọi trong ReadOnlyPayableMilestoneSource sau eligibility và trước
+  Decision; giữ nguyên token/request ID, contractId, userId, side, duty và milestone sequences.
+- Tích hợp assignment scope theo sequence: BUYER match, NOT_ASSIGNED hoặc SCOPE_UNKNOWN; duty không
+  cấp quyền. Members upstream 403/404/timeout được kiểm qua HTTP stand-in.
+- Execution main đã có route qua merge `448034d`; chưa xác minh runtime qua gateway. Read thành công
+  vẫn fail-closed 503 vì S4/reservation/compensation/pinned evaluation chưa có.
+- Không thay đổi order schema, idempotency, transaction, Decision Engine, quyền hoặc MILESTONE flag.

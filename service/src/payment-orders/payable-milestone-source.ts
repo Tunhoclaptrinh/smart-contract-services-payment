@@ -121,21 +121,10 @@ export class ReadOnlyPayableMilestoneSource extends PayableMilestoneSource {
     return snapshot;
   }
 
-  async confirm(request: ConfirmRequest): Promise<PayableMilestone> {
-    const { milestone } = await this.execution.read(
-      request.milestoneId,
-      request.actor,
-      request.token,
-    );
-    await this.decisions.read(
-      {
-        milestoneId: milestone.id,
-        contractId: milestone.contractId,
-        plannedVnd: milestone.plannedVnd,
-      },
-      request.token,
-    );
-    // Members is not called from the write path until its API is on Execution main and S4 exists.
+  async confirm(_request: ConfirmRequest): Promise<PayableMilestone> {
+    // The runtime source now reads and validates Members along with the existing read-only checks.
+    // That snapshot still cannot reserve the milestone or pin S4, so no order is ever returned.
+    await this.readSnapshot(_request);
     throw new ServiceUnavailableException("UPSTREAM_UNAVAILABLE");
   }
 }

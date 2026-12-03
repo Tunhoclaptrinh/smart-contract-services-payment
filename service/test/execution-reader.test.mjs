@@ -104,12 +104,7 @@ async function fixture(
     `/api/v1/executions/${encodeURIComponent(data(id).milestone.contractId)}/members`,
     `/api/v1/decisions/${encodeURIComponent(id)}`,
   ];
-  const confirmRoutes = [
-    snapshotRoutes[0],
-    snapshotRoutes[1],
-    snapshotRoutes[2],
-    snapshotRoutes[4],
-  ];
+  const confirmRoutes = snapshotRoutes;
   const values = [
     body.milestone,
     body.detail,
@@ -242,6 +237,33 @@ test("composed snapshot keeps null duty and unknown milestone scope without defa
   assert.equal(snapshot.actorAssignment, "SCOPE_UNKNOWN");
 });
 
+test("composed snapshot preserves multiple signed duties and does not assign an absent user", async (t) => {
+  const f = await fixture(t, {
+    change: (body) => {
+      body.members.members = [
+        {
+          userId: "u-finance",
+          side: "SUPPLIER",
+          duty: "EXECUTOR",
+          milestones: [1],
+        },
+        {
+          userId: "u-finance",
+          side: "BUYER",
+          duty: "APPROVER",
+          milestones: [2],
+        },
+      ];
+    },
+  });
+  const snapshot = await f.source.readSnapshot({
+    ...f.request,
+    actor: actor("FINANCE_APPROVER", "org-buyer", "u-not-listed"),
+  });
+  assert.deepEqual(snapshot.members, f.body.members.members);
+  assert.equal(snapshot.actorAssignment, "NOT_ASSIGNED");
+});
+
 test("preserves the canonical milestone sequence for a members-scope comparison", async (t) => {
   const f = await fixture(t);
   const { milestone } = await f.reader.read(
@@ -265,7 +287,7 @@ test("PENALTY is read but cannot confirm S4", async (t) => {
     },
   });
   await rejected(f.source.confirm(f.request), 503, "UPSTREAM_UNAVAILABLE");
-  assert.equal(f.calls.length, 4);
+  assert.equal(f.calls.length, 5);
 });
 
 test("WAITING_APPROVAL is not eligible and does not call Decision", async (t) => {
@@ -404,37 +426,37 @@ const invalid = {
     },
   ],
   "decision milestone": [
-    3,
+    4,
     (b) => {
       b.decision.milestoneId = "wrong";
     },
   ],
   "missing evaluation": [
-    3,
+    4,
     (b) => {
       delete b.decision.evaluationId;
     },
   ],
   "decision money": [
-    3,
+    4,
     (b) => {
       b.decision.amounts.payableVnd = "1.01";
     },
   ],
   "planned amount mismatch": [
-    3,
+    4,
     (b) => {
       b.decision.amounts.plannedVnd = b.decision.amounts.payableVnd = "102";
     },
   ],
   "missing rule version": [
-    3,
+    4,
     (b) => {
       delete b.decision.reproducibility.ruleSet.version;
     },
   ],
   "missing decision hash": [
-    3,
+    4,
     (b) => {
       delete b.decision.reproducibility.decisionSha256;
     },
@@ -463,9 +485,14 @@ for (const [step, status, code] of [
   [2, 403, "BUYER_ONLY"],
   [3, 401, "AUTHENTICATION_REQUIRED"],
   [3, 403, "PERMISSION_DENIED"],
-  [3, 404, "DECISION_NOT_FOUND"],
+  [3, 403, "CONTRACT_ACCESS_DENIED"],
+  [3, 404, "CONTRACT_NOT_FOUND"],
+  [4, 401, "AUTHENTICATION_REQUIRED"],
+  [4, 403, "PERMISSION_DENIED"],
+  [4, 404, "DECISION_NOT_FOUND"],
   [0, 503, "UPSTREAM_UNAVAILABLE"],
   [3, 503, "UPSTREAM_UNAVAILABLE"],
+  [4, 503, "UPSTREAM_UNAVAILABLE"],
 ]) {
   test(`passes ${code} at step ${step + 1} without retry`, async (t) => {
     const f = await fixture(t, { failure: { step, status, code } });
@@ -474,7 +501,7 @@ for (const [step, status, code] of [
   });
 }
 
-for (const step of [0, 3]) {
+for (const step of [0, 3, 4]) {
   test(`timeout at step ${step + 1} never retries or confirms`, async (t) => {
     const f = await fixture(t, { failure: { step, status: 200 }, delay: 250 });
     await rejected(f.source.confirm(f.request), 504, "UPSTREAM_TIMEOUT");
@@ -499,7 +526,7 @@ test("HOLD cannot become a confirmation", async (t) => {
     },
   });
   await rejected(f.source.confirm(f.request), 409, "DECISION_NOT_PAYABLE");
-  assert.equal(f.calls.length, 4);
+  assert.equal(f.calls.length, 5);
 });
 
 // Integrates the real orders service and file repository without POSTing /payment-orders.
@@ -516,7 +543,7 @@ for (const mode of [
       },
       failure:
         mode === "missing-decision"
-          ? { step: 3, status: 404, code: "DECISION_NOT_FOUND" }
+          ? { step: 4, status: 404, code: "DECISION_NOT_FOUND" }
           : mode === "upstream-error"
             ? { step: 0, status: 503, code: "UPSTREAM_UNAVAILABLE" }
             : undefined,
