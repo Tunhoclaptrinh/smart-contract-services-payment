@@ -1,5 +1,111 @@
 # TV5 — Phase 2.4, ngày 03/12/2026
 
+## Phase 2.5.2 — Tích hợp Execution Members vào read snapshot
+
+### Git và nguồn API
+
+- Trước sửa: worktree Payment `worktrees/tv5-payment-phase24` sạch, branch
+  `feat/tv5-payment-phase24`, HEAD `67dba8b`; commit Phase 2.5.1 được giữ nguyên. Đã tạo inventory
+  backup workspace ở `tv5-backup-phase252/`.
+- Fetch Payment xong, `origin/main` của Payment là `e65c287e199817022bceff3a82dae84d2d753bc9`.
+  Đồng bộ commit đó vào nhánh TV5 bằng merge `7ab3ea6c03d1779ed0454ae1b0e3792699afd0b0`;
+  không reset/force và không merge PR.
+- Execution là repo khác: `origin/main` vẫn `afe30013dbe5d1411308c3bce61a6b959e6c255c`.
+  API Members/OpenAPI nằm trên `feat/execution-members` tại
+  `3527e27b546847b04ea0f0fe2078b0a38ad09f77`, chưa phải tổ tiên của Execution `origin/main`.
+  Không sửa repo Execution.
+
+### Tích hợp đã làm
+
+- Thêm read snapshot composer ghép GET milestone/contract/eligibility, Members theo contractId,
+  và Decision theo milestoneId bằng bearer token hiện hành. Reader Members chuyển tiếp
+  `x-request-id`, URL-encode contractId, không retry; contractId mismatch bị từ chối.
+- Read snapshot giữ nguyên mọi dòng thành viên và các trường `userId`, `side`, `duty`, `milestones`
+  (kể cả null/thứ tự/nhiều duty). Phân loại scope dùng sequence của milestone: BUYER khớp là
+  ASSIGNED; sequence không có là NOT_ASSIGNED; `milestones: null` là SCOPE_UNKNOWN. SUPPLIER không
+  được phân loại thành BUYER assignment.
+- Assignment chỉ là metadata phân công, không cấp `payments:transfer`, không thay guard hiện có,
+  không suy diễn từ duty hoặc pending. Vì route chưa có trên Execution main, runtime `confirm`
+  chưa gọi Members; sau các lần đọc hiện có vẫn trả 503. Không tạo Order/reservation hay gọi POST.
+
+### Kiểm chứng và giới hạn
+
+- API Members được đối chiếu với OpenAPI và commit TV4. Kiểm thử dùng HTTP stand-in vì route chưa
+  có trên Execution main; chưa kiểm chứng runtime thật/E2E liên service.
+- Bốn suite GET-only (`execution-members-reader`, `execution-reader`, `decision-reader`,
+  `payment-read`): **124 pass, 0 fail**. Có BUYER EXECUTOR/APPROVER/REPRESENTATIVE, SUPPLIER,
+  nhiều duty, null duty/scope, sequence match/mismatch, response lỗi/malformed, timeout, token và
+  request ID. Lần chạy sandbox đầu bị `EPERM` khi bind loopback; chạy lại với loopback access đạt.
+- Typecheck, lint, format check, build, `check:base`, `check:docs` và parse YAML của Payment OpenAPI
+  cùng TV4 branch OpenAPI: đạt. Full `pnpm test` chưa chạy vì repo có HTTP test POST
+  `/payment-orders`; không chạy để giữ đúng giới hạn phase.
+- Dependency còn thiếu: TV4 cần đưa route/OpenAPI lên Execution main và xác minh runtime quyền
+  `contracts:read`, phạm vi hợp đồng, 403/404/timeout. Chưa có API S4 để khóa/đối soát/hoàn tác,
+  cũng chưa có `evaluationId` hiện hành được đồng bộ từ Execution/decision.made; đây là chặn tạo lệnh.
+
+## Phase 2.5.1 — Members read hardening
+
+### Git, base và bảo toàn
+
+- Kiểm tra status của 16 repo/worktree tại workspace; có 3 nơi dirty cũ và 116 untracked files.
+  Sao lưu working/staged patch, danh sách untracked và archive vào `tv5-backup-phase251/`; không
+  sửa các repo/worktree dirty của Decision và frontend.
+- Payment `origin/main`: `ab612185c448ffb8a7abe2cc80825a46c695c757`; nhánh TV5 local ở
+  `feat/tv5-payment-phase24`, có merge commit `f82002e` đồng bộ main. PR #8 đang mở, remote head
+  `e8f5dd4`; không merge PR. Phase 2.5.1 được chuẩn bị trên cùng nhánh, kế tiếp commit nền `f82002e`.
+- Execution `origin/main`: `afe30013dbe5d1411308c3bce61a6b959e6c255c`; Decision:
+  `f4b41886a107bdcf00cda3fcb239cb2367c19480`; repo cha: `df691da61f86b304353fef9ecb12e4fd802b2869`;
+  frontend: `09a7867e3846440a352aefb89bc2229463f8bcca`. Fetch không làm đổi working tree của các repo khác.
+- Backup trước khi code ở `tv5-backup-phase251/`; Phase 2.4 code commit `311f893` vẫn là tổ tiên.
+
+### Members API: trạng thái nguồn và phần TV5 làm
+
+- Kiểm tra Execution main controller/OpenAPI tại `afe3001`: không có
+  `GET /executions/{contractId}/members`. Các branch refs đã fetch (`feat/execution-openapi`,
+  `feat/execution-workflow`, `core/sync-base-vnd`) cũng không có route; repo hiện chỉ có worktree
+  `main`, không thấy branch local TV4 chứa API. GitHub search PR Members không có kết quả.
+- Thêm `ExecutionMembersReader` GET-only như adapter độc lập để sẵn sàng nối sau khi API được merge.
+  Kiểm response contractId, cấu trúc members, userId/side/duty/milestones; không sửa chuỗi hoặc
+  thứ tự, giữ duty/milestones null và giữ nguyên sequence. Members rỗng hợp lệ.
+- Thêm `buyerAssignment`: chỉ sequence BUYER khớp là `ASSIGNED`; sequence khác/user vắng/SUPPLIER
+  là `NOT_ASSIGNED`; `milestones:null` là `SCOPE_UNKNOWN`. duty không tạo quyền. Hàm chỉ phân loại,
+  không tự đổi authorization policy.
+- `ExecutionReader` trả thêm sequence gốc để đối chiếu members; không tự tạo milestoneId.
+- Reader chưa wire vào `ReadOnlyPayableMilestoneSource`: route chưa tồn tại trên main, semantics
+  `milestones:null` chưa được TV4 xác nhận, và chưa chốt Finance Approver bắt buộc là member BUYER
+  hay chỉ cần payments:transfer + đúng org. Không thay permission guard hoặc schema PaymentOrder.
+
+### Permission và tính nhất quán
+
+- Payment vẫn yêu cầu `payments:transfer` qua guard hiện tại; Execution đọc bằng Bearer token của
+  user và kiểm contracts:read/phạm vi/buyer. Test hiện có kiểm 403 khi role thiếu quyền và
+  `BUYER_ONLY` khi organization không khớp. Không cấp thêm quyền, không dùng duty thay permission.
+- Test adapter kiểm 403/404/timeout, members rỗng, BUYER/SUPPLIER, user không có trong members,
+  sequence khớp/không khớp, duty null, milestones null, contractId sai và field thiếu. Đây đều là
+  HTTP stand-in, không phải runtime Execution.
+- DecisionReader hiện kiểm persisted evaluation, milestone/contract/plannedVnd, số tiền chuỗi đồng,
+  decision digest và hash tham chiếu nếu caller có; không gọi POST evaluations. Execution chưa cung
+  cấp evaluationId được pin, nên kết quả latest chưa thể chứng minh là evaluation hiện hành.
+- Không tạo order, không POST `/payment-orders`, không triển khai S3/S4, không sửa Execution,
+  Decision Engine, fixtures demo, chassis, scripts hoặc frontend. `MILESTONE_ID_VERIFIED=false`.
+
+### Kiểm tra Phase 2.5.1
+
+- Typecheck, lint và build: đạt; format check ban đầu bắt lỗi format test mới, đã format lại.
+- Bốn suite đọc (`execution-members-reader`, `execution-reader`, `decision-reader`, `payment-read`):
+  **117 pass, 0 fail**. HTTP stand-in cần quyền bind loopback; lần chạy đầu bị sandbox chặn `EPERM`,
+  lần chạy lại được cho phép và đạt. Không gọi POST endpoint; test source kiểm không ghi order,
+  audit hay outbox.
+- Full `pnpm test` chưa chạy vì suite cũ gửi POST `/payment-orders`. Workflow CI hiện tại cũng chạy
+  full suite/API smoke và sẽ POST vào test server dùng `FakeSource`; để giữ đúng cấm POST của phase
+  này, chưa push commit nhằm không kích hoạt workflow đó. Vì vậy CI Phase 2.5.1 đang BLOCKED cho tới
+  khi pipeline có mode kiểm tra GET-only được nhóm cho phép. OpenAPI Execution route Members chưa có
+  để xác thực; không thêm schema giả.
+- Runtime thật của Members chưa kiểm chứng vì route không có trong Execution main. Không tuyên bố
+  E2E, không thay đổi demo hoặc account.
+- Cần TV4 đưa route + OpenAPI lên main, kiểm runtime 200/403/404/timeout và chốt null semantics,
+  assignment sequence, membership policy; sau đó TV5 mới wire vào source/mapping và test cross-service.
+
 ## Phase 2.5 — kết quả mới nhất
 
 ### Git, commit nền và bảo toàn
@@ -7,8 +113,8 @@
 PR #7 (Phase 2.4) đã merge vào `main` tại `ab612185c448ffb8a7abe2cc80825a46c695c757`, với
 head `311f8936f7d92bfb48418049e99af341d358ca0f`. Phase 2.5 được commit thành
 `3ff3916134fbcddc993368da0d9bc2b6b35a5870` trên nhánh `feat/tv5-payment-phase24` và đã push.
-Nó chưa được merge vào `main` hoặc đưa vào PR mới. PR #6 của phần DecisionReader cũ đã được gộp
-có chọn lọc vào PR #7 trước đó.
+Nó chưa được merge vào `main`; hiện PR #8 đang review phần Phase 2.5. PR #6 của phần DecisionReader
+cũ đã được gộp có chọn lọc vào PR #7 trước đó.
 
 Đã fetch origin của Payment/Execution/Decision/repo cha/frontend trước Phase 2.5. Payment main
 lúc bắt đầu là `25e66ba`; sau khi PR #7 merge, main hiện là `ab612185`, bao gồm commit Phase 2.4.
@@ -93,10 +199,8 @@ cho API mới chỉ được đề xuất, không suy members từ pending.subje
   network tạm đã dọn. Không tạo lệnh hoặc chấm evaluation. Health này không chứng minh S4.
 - Lần test đầu 87/90 vì thứ tự trả lỗi hash/dữ liệu; đã sửa, kiểm lại 92/92. Bộ resolve refs ban đầu
   chỉ hỗ trợ local pointer, sau đó kiểm đầy đủ cả file refs của Execution. Không sửa chassis/scripts.
-- GitHub không trả workflow run cho SHA Phase 2.5 khi kiểm tra theo push event; chưa có CI xanh mới.
-  CI của commit 311f893 chỉ là baseline Phase 2.4. Tạo PR Phase 2.5 qua GitHub connector bị 403
-  `Resource not accessible by integration`; browser host cũng không khả dụng. Commit vẫn ở nhánh
-  đã push và cần mở PR mới để review/CI.
+- Tại lần kiểm tra đó chưa có workflow run cho SHA Phase 2.5; sau đó PR #8 đã được mở. CI status mới
+  cần xem tại PR #8; không nhận CI 311f893 làm kết quả Phase 2.5.
 
 ### BLOCKED và người phụ trách
 

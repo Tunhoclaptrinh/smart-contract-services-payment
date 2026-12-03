@@ -25,8 +25,9 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | `storage.ts` | Index duy nhất "một mốc một lệnh" trên PostgreSQL; chỉ nhận `file` (dev, test) và `postgres` |
 | `payment-orders/milestone-id.ts` | Quy tắc `milestoneId`: không rỗng, không khoảng trắng đầu cuối, tối đa 2000 byte, không NUL hay surrogate lẻ |
 | `payment-orders/payment-order.ts` | Kiểu lệnh chi, trạng thái, `isPayableDecision` (BR-B10), phần lộ ra ngoài |
-| `payment-orders/payable-milestone-source.ts` | Nguồn mặc định ReadOnlyPayableMilestoneSource: đọc Execution/Decision nhưng luôn chặn trước khi tạo lệnh; giữ nguồn Unavailable để kiểm thử |
-| `payment-orders/execution-reader.ts` | GET mốc, hợp đồng và eligibility qua ServiceClient; kiểm ID, cấu trúc, tiền, bên mua và snapshot |
+| `payment-orders/payable-milestone-source.ts` | Nguồn mặc định ReadOnlyPayableMilestoneSource: ghép Execution/Members/Decision thành snapshot chỉ đọc nhưng luôn chặn trước khi tạo lệnh; giữ nguồn Unavailable để kiểm thử |
+| `payment-orders/execution-reader.ts` | GET mốc, hợp đồng và eligibility qua ServiceClient; kiểm ID, cấu trúc, tiền, sequence, bên mua và snapshot |
+| `payment-orders/execution-members-reader.ts` | Reader GET Execution members; giữ nguyên duty/scope null, đối chiếu assignment theo sequence; gọi bằng token người dùng, không cấp quyền |
 | `payment-orders/decision-reader.ts` | GET quyết định đã lưu; kiểm ID, tiền, bộ luật/hash, không chấm lại và không xác nhận reservation |
 | `payment-orders/payment-orders.service.ts` | Tạo (kiểm tổ chức, quyết định, tiền; ghi lệnh, nhật ký, sự kiện cùng giao dịch), liệt kê, xem theo phạm vi bản ghi |
 | `payment-orders/payment-orders.controller.ts` | Route `/payment-orders`, quyền `payments:transfer`, idempotency theo tổ chức |
@@ -157,15 +158,15 @@ Những gì làm khác hoặc tốt hơn bản cũ, và vì sao (dùng cho báo 
 - Không thêm endpoint, không gọi POST /evaluations hoặc /payment-orders trên deployment; không sửa
   trạng thái mốc, không phát sự kiện giả. Frontend MILESTONE_ID_VERIFIED vẫn false và không sửa.
 - Còn thiếu: Execution gửi facts/nhận decision.made, evaluationId được ghim, API reservation + tra cứu
-  trạng thái + bù trừ, và nguồn members/duty. Chưa chạy liên service trên môi trường triển khai.
+  trạng thái + bù trừ. Members API chưa có trên Execution main nên chưa xác minh runtime liên service.
 
 Chi tiết kiểm thử và yêu cầu tiếp theo: docs/bao-cao/TV5.md và service/integration/TV4_FOLLOWUP.md.
 
 ## Phase 2.5 — xác minh read integration
 
-Phase 2.4 đã merge qua PR #7 tại commit ab61218 (head 311f893). Phase 2.5 ở commit
-3ff3916 trên nhánh feat/tv5-payment-phase24 đã push nhưng chưa có PR mới; main hiện gồm Phase 2.4.
-Tiếp tục trên cùng nhánh, giữ toàn bộ Phase 2.4.
+Phase 2.4 đã merge qua PR #7 tại commit ab61218 (head 311f893). PR #8 đang mở trên nhánh
+feat/tv5-payment-phase24 (remote head e8f5dd4). Phase 2.5.1 tiếp tục từ local merge-base
+f82002e đã đồng bộ Payment main ab61218; không merge PR.
 
 - DecisionReader bổ sung kiểm factsSha256 bắt buộc và các trường dùng trong digest. Đối chiếu
   decisionSha256 ở reproducibility với SHA-256 canonical của đúng tập trường được OpenAPI và
@@ -181,9 +182,38 @@ Tiếp tục trên cùng nhánh, giữ toàn bộ Phase 2.4.
   DECISION_HASH_MISMATCH. Thiếu trường bắt buộc không tự điền, vẫn 502 UPSTREAM_ERROR.
 - Không giả định hash nằm trong event decision.made; không sửa consumer hoặc adapter facts.
 - Main Execution chưa có route members hoặc summary. Không dùng API dự kiến, không suy thành
-  viên từ pending.subject. Chỉ chuẩn bị tham chiếu nội bộ của Decision, chưa tạo members adapter.
+  viên từ pending.subject. Phase 2.5.1 có adapter GET độc lập nhưng chưa wire vào runtime.
 - Giữ MILESTONE_ID_VERIFIED=false. Không gọi POST /payment-orders trong Phase 2.5. Không chạy
   pnpm test toàn bộ vì suite cũ có POST tạo lệnh với FakeSource; chỉ chạy các suite đọc an toàn.
 
 Kết quả runtime và các giới hạn stack local nằm ở docs/bao-cao/TV5.md. Nội dung hash chỉ được kiểm
 định dạng ở Phase 2.4 (mục trên); Phase 2.5 bổ sung tái tính decisionSha256 như mô tả tại đây.
+
+## Phase 2.5.1 — Execution members reader
+
+- `ExecutionMembersReader` gọi duy nhất GET `/executions/{contractId}/members`, URL-encode ID,
+  chuyển tiếp Bearer token/request ID, timeout 3000 ms và không retry. Reader kiểm contractId,
+  members và trường bắt buộc; giữ nguyên thứ tự, userId, side, duty (kể cả null/giá trị mới) và
+  milestones là sequence số nguyên dương hoặc null. Danh sách rỗng hợp lệ.
+- `buyerAssignment` chỉ báo ASSIGNED khi có thành viên BUYER với sequence khớp; SUPPLIER hoặc
+  sequence khác là NOT_ASSIGNED; `milestones: null` là SCOPE_UNKNOWN. duty không tham gia quyết
+  định. Đây là phân loại dữ liệu, chưa phải cấp quyền hoặc policy của endpoint.
+- Tại thời điểm Phase 2.5.1, Execution `origin/main` ở `afe30013` chưa khai báo route members;
+  reader khi đó chưa được gọi bởi nguồn đọc.
+- Không đổi guard `payments:transfer`, policy thành viên, schema PaymentOrder, Decision, dữ liệu
+  demo hoặc S3/S4. Muốn wire cần TV4 merge route/OpenAPI, xác nhận ý nghĩa null scope và chốt
+  liệu Finance Approver phải là thành viên BUYER hay chỉ cần quyền/org hiện hành.
+
+## Phase 2.5.2 — ghép Members vào read snapshot
+
+- `ReadOnlyPayableMilestoneSource.readSnapshot` ghép milestone/contract/eligibility, Members theo
+  contractId và Decision theo milestoneId, chuyển cùng Bearer token. Members contractId phải khớp
+  contract của milestone; DecisionReader tiếp tục kiểm milestoneId, contractId và plannedVnd.
+- Snapshot giữ nguyên toàn bộ `userId`, `side`, `duty`, `milestones` và thứ tự các dòng. Phân loại
+  assignment chỉ dùng BUYER + sequence canonical; `milestones: null` là `SCOPE_UNKNOWN`. Duty không
+  cấp quyền; kiểm tra `payments:transfer` và buyer organization vẫn theo guard/Execution hiện có.
+- `readSnapshot` là adapter nội bộ/read-only, hiện chỉ được gọi trực tiếp trong HTTP stand-in test.
+  Runtime `confirm` chưa gọi Members vì route chưa có trên Execution main; sau khi đọc hiện tại
+  vẫn trả 503 `UPSTREAM_UNAVAILABLE`. Không reservation, không tạo Order, không gọi endpoint ghi.
+- TV4 API hiện nằm ở `feat/execution-members` commit `3527e27`; Execution `origin/main` vẫn
+  `afe30013` và chưa có route trong OpenAPI. Tests dùng HTTP stand-in; chưa xác minh runtime thật.
