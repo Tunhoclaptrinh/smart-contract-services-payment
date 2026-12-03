@@ -9,11 +9,13 @@ info:
     business `code`. Money is a canonical string of whole VND (`scw:money-vnd:v1`).
 
 
-    **Status: read-only integration.** The default source reads the milestone, contract and payment
-    eligibility from execution, then the stored decision when eligible. Ineligible milestones
+    **Status: read-only integration.** The default source reads the milestone, contract, payment
+    eligibility and contract members from execution, then the stored decision when eligible. The
+    members response is checked against contractId and milestone sequence; its duty does not grant
+    permission, and a null milestone scope is classified as `SCOPE_UNKNOWN`. Ineligible milestones
     answer `409 MILESTONE_NOT_ELIGIBLE`; dependency errors pass through or map to 502/503/504.
-    Even valid RELEASE/PENALTY reads end with `503 UPSTREAM_UNAVAILABLE`: execution has no S4
-    reservation/compensation contract or members response. No new order is written. Approval,
+    Even valid RELEASE/PENALTY reads end with `503 UPSTREAM_UNAVAILABLE`: execution still lacks the
+    S4 reservation/compensation contract and a pinned evaluation. No new order is written. Approval,
     retry and bank callbacks are not served yet.
 servers:
   - url: http://127.0.0.1:3000/api/v1
@@ -42,7 +44,10 @@ paths:
       summary: Create the payment order of a milestone
       description: >
         The body names the milestone only. Contract, buyer organization, members, decision and
-        amount come from execution and decision, never from the client. Publishes
+        amount come from execution and decision, never from the client. Members are read with the
+        caller's token from `GET /executions/{contractId}/members`; assignment scope is matched using
+        the canonical milestone sequence. `duty` is descriptive and never grants `payments:transfer`.
+        A null `milestones` value means `SCOPE_UNKNOWN`, not a confirmed assignment. Publishes
         `payment.order_created`. One order per milestone, enforced inside the write transaction and
         by a unique database index. Needs `payments:transfer` in the buyer organization.
 
@@ -111,7 +116,7 @@ paths:
           description: >
             `RECORD_NOT_FOUND`: a repeat of a key whose order the caller may no longer read.
             Nothing of the stored answer is returned. `MILESTONE_NOT_FOUND`, `CONTRACT_NOT_FOUND`
-            or `DECISION_NOT_FOUND` from upstream are preserved.
+            (including Members), or `DECISION_NOT_FOUND` from upstream are preserved.
           content:
             {
               application/problem+json:
@@ -148,7 +153,7 @@ paths:
                 { schema: { $ref: "#/components/schemas/Problem" } },
             }
         "503":
-          description: "`UPSTREAM_UNAVAILABLE`: dependency unavailable, or read-only checks succeeded but S4 reservation, compensation and members are still unavailable. Missing dependency URLs return `UPSTREAM_NOT_CONFIGURED`."
+          description: "`UPSTREAM_UNAVAILABLE`: dependency unavailable, or read-only checks including Members and Decision succeeded but S4 reservation/compensation and a pinned evaluation are still unavailable. Missing dependency URLs return `UPSTREAM_NOT_CONFIGURED`."
           content:
             {
               application/problem+json:
