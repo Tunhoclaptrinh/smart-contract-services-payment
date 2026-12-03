@@ -168,6 +168,19 @@ for (const id of ["MS0415", "APP-HTTP-1:1", "MS0020"]) {
   });
 }
 
+test("preserves the canonical milestone sequence for a members-scope comparison", async (t) => {
+  const f = await fixture(t);
+  const { milestone } = await f.reader.read(
+    f.request.milestoneId,
+    f.request.actor,
+    f.request.token,
+  );
+  assert.equal(milestone.id, "MS0415");
+  assert.equal(milestone.sequence, 1);
+  assert.equal(f.calls.length, 3);
+  assert.ok(f.calls.every((call) => call.method === "GET"));
+});
+
 test("PENALTY is read but cannot confirm S4", async (t) => {
   const f = await fixture(t, {
     change: (b) => {

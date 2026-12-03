@@ -32,6 +32,7 @@ function status(value: unknown): value is Status {
 export interface ExecutionMilestone {
   id: string;
   contractId: string;
+  sequence: number;
   plannedVnd: string;
   status: Status;
 }
@@ -79,6 +80,7 @@ function milestone(value: unknown): ExecutionMilestone {
   return {
     id: item.id,
     contractId: item.contractId,
+    sequence: item.sequence as number,
     plannedVnd: item.plannedVnd,
     status: item.status,
   };

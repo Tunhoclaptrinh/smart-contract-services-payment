@@ -21,3 +21,10 @@ cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 - Bổ sung mã lỗi mismatch rõ ràng và đối chiếu hash/evaluation tham chiếu khi có; chưa có pin từ Execution.
 - Cập nhật test stand-in, hash tham chiếu từ Decision main và báo cáo runtime thật riêng biệt.
 - Không tạo lệnh, không POST payment-orders, không thay engine, quyền, demo, chassis hoặc frontend.
+
+## 2026-12-03 — Phase 2.5.1: chuẩn bị reader Members độc lập
+
+- Thêm ExecutionMembersReader GET-only, giữ nguyên duty/milestones null và kiểm contractId/sequence.
+- Thêm phân loại assignment BUYER theo sequence; null scope là unknown, duty không cấp quyền.
+- Execution main chưa có route/OpenAPI Members; reader chưa được wire vào runtime.
+- Giữ nguyên authorization guard, PaymentOrder schema, Decision và S3/S4.
