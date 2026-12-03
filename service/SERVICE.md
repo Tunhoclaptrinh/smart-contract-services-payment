@@ -163,8 +163,9 @@ Chi tiết kiểm thử và yêu cầu tiếp theo: docs/bao-cao/TV5.md và serv
 
 ## Phase 2.5 — xác minh read integration
 
-PR #7 vẫn mở tại commit 311f893; origin/main Payment vẫn 25e66ba. Tiếp tục trên cùng nhánh,
-main là tổ tiên của HEAD nên không có merge/cherry-pick hay nhánh mới. Giữ toàn bộ Phase 2.4.
+Phase 2.4 đã merge qua PR #7 tại commit ab61218 (head 311f893). Phase 2.5 ở commit
+3ff3916 trên nhánh feat/tv5-payment-phase24 đã push nhưng chưa có PR mới; main hiện gồm Phase 2.4.
+Tiếp tục trên cùng nhánh, giữ toàn bộ Phase 2.4.
 
 - DecisionReader bổ sung kiểm factsSha256 bắt buộc và các trường dùng trong digest. Đối chiếu
   decisionSha256 ở reproducibility với SHA-256 canonical của đúng tập trường được OpenAPI và

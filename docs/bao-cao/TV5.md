@@ -4,18 +4,19 @@
 
 ### Git, commit nền và bảo toàn
 
-PR #7 (Phase 2.4) vẫn mở, chưa merge; head/HEAD là
-`311f8936f7d92bfb48418049e99af341d358ca0f`. PR #6 của bản chuẩn bị DecisionReader cũng còn mở;
-Phase 2.4 đã bao gồm phần đó, không merge mù hai nhánh. Giữ nguyên nhánh
-`feat/tv5-payment-phase24` và worktree đang sạch trước Phase 2.5; không tạo nhánh hoặc worktree mới.
+PR #7 (Phase 2.4) đã merge vào `main` tại `ab612185c448ffb8a7abe2cc80825a46c695c757`, với
+head `311f8936f7d92bfb48418049e99af341d358ca0f`. Phase 2.5 được commit thành
+`3ff3916134fbcddc993368da0d9bc2b6b35a5870` trên nhánh `feat/tv5-payment-phase24` và đã push.
+Nó chưa được merge vào `main` hoặc đưa vào PR mới. PR #6 của phần DecisionReader cũ đã được gộp
+có chọn lọc vào PR #7 trước đó.
 
-Đã fetch origin của Payment/Execution/Decision/repo cha/frontend; các main dưới đây chưa đổi.
-Payment origin/main là tổ tiên HEAD, đã xác minh bằng git merge-base --is-ancestor, không cần
-merge/rebase và không tạo commit đồng bộ.
+Đã fetch origin của Payment/Execution/Decision/repo cha/frontend trước Phase 2.5. Payment main
+lúc bắt đầu là `25e66ba`; sau khi PR #7 merge, main hiện là `ab612185`, bao gồm commit Phase 2.4.
+Phase 2.5 diff chỉ gồm commit mới trên nhánh đã push; merge-base với main hiện tại là commit Phase 2.4.
 
 | Repo | origin/main đối chiếu Phase 2.5 |
 | --- | --- |
-| Payment | 25e66ba09435792c739f0960cfb75c0aa67169f7 |
+| Payment (main lúc bắt đầu Phase 2.5) | 25e66ba09435792c739f0960cfb75c0aa67169f7 |
 | Execution | afe30013dbe5d1411308c3bce61a6b959e6c255c |
 | Decision | f4b41886a107bdcf00cda3fcb239cb2367c19480 |
 | Repo cha | 06e8d467b1c88cdf9726b64b3b46822aa8b36409 |
@@ -82,7 +83,7 @@ cho API mới chỉ được đề xuất, không suy members từ pending.subje
 - Các ca OrdersService trong suite đọc có gọi hàm create nhưng nguồn luôn từ chối; không POST
   endpoint và kiểm kho không có order/outbox/audit tạo lệnh. Không tạo lệnh thành công trong lượt này.
 - Không chạy pnpm test toàn bộ: các suite cũ có POST /payment-orders với FakeSource, trái giới hạn
-  Phase 2.5. Không tái nhận 187 test Phase 2.4 hay CI cũ là kết quả của mã chưa commit hiện tại.
+  Phase 2.5. Không tái nhận 187 test Phase 2.4 hay CI cũ là kết quả của mã Phase 2.5.
 - Hash golden 213fa875... được tính trực tiếp bằng Decision main decision_digest cho fixture cố định;
   đây là đối chiếu thuật toán giữa ngôn ngữ, không phải evaluation đã lưu trên deployment.
 - OpenAPI Payment/Execution/Decision parse YAML, resolve toàn bộ local/external file refs và check
@@ -92,7 +93,10 @@ cho API mới chỉ được đề xuất, không suy members từ pending.subje
   network tạm đã dọn. Không tạo lệnh hoặc chấm evaluation. Health này không chứng minh S4.
 - Lần test đầu 87/90 vì thứ tự trả lỗi hash/dữ liệu; đã sửa, kiểm lại 92/92. Bộ resolve refs ban đầu
   chỉ hỗ trợ local pointer, sau đó kiểm đầy đủ cả file refs của Execution. Không sửa chassis/scripts.
-- CI mới chưa chạy do dừng trước commit/push. CI xanh của commit 311f893 chỉ là baseline Phase 2.4.
+- GitHub không trả workflow run cho SHA Phase 2.5 khi kiểm tra theo push event; chưa có CI xanh mới.
+  CI của commit 311f893 chỉ là baseline Phase 2.4. Tạo PR Phase 2.5 qua GitHub connector bị 403
+  `Resource not accessible by integration`; browser host cũng không khả dụng. Commit vẫn ở nhánh
+  đã push và cần mở PR mới để review/CI.
 
 ### BLOCKED và người phụ trách
 
