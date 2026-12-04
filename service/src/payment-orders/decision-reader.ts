@@ -17,6 +17,8 @@ export interface DecisionExpectation {
 
 type DecisionSnapshot = PayableMilestone["decision"];
 type JsonObject = Record<string, unknown>;
+const UUID_PATTERN =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
 function object(value: unknown): JsonObject {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -37,19 +39,22 @@ export class DecisionReader {
     expected: DecisionExpectation,
     token: string,
   ): Promise<DecisionSnapshot> {
-    const result = object(
-      await this.client.get<unknown>(
-        `/decisions/${encodeURIComponent(expected.milestoneId)}`,
-        { token },
-      ),
-    );
+    if (
+      expected.evaluationId !== undefined &&
+      !UUID_PATTERN.test(expected.evaluationId)
+    )
+      throw new BadGatewayException("UPSTREAM_ERROR");
+
+    const path =
+      expected.evaluationId === undefined
+        ? `/decisions/${encodeURIComponent(expected.milestoneId)}`
+        : `/evaluations/${encodeURIComponent(expected.evaluationId)}`;
+    const result = object(await this.client.get<unknown>(path, { token }));
     if (
       result.persisted !== true ||
       result.dryRun !== false ||
       typeof result.evaluationId !== "string" ||
-      !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(
-        result.evaluationId,
-      )
+      !UUID_PATTERN.test(result.evaluationId)
     )
       throw new BadGatewayException("UPSTREAM_ERROR");
     if (result.milestoneId !== expected.milestoneId)
@@ -107,12 +112,12 @@ export class DecisionReader {
     )
       throw new BadGatewayException("UPSTREAM_ERROR");
 
-    // A newer evaluation cannot silently replace the evaluation reserved by execution.
+    // An exact-by-ID endpoint must never silently return another persisted evaluation.
     if (
       expected.evaluationId !== undefined &&
       result.evaluationId !== expected.evaluationId
     )
-      throw new ConflictException("DECISION_CHANGED");
+      throw new BadGatewayException("DECISION_EVALUATION_MISMATCH");
 
     // The documented Decision digest covers the stored evaluation ID, amounts and evidence.
     // This checks response integrity; it cannot prove an atomic reservation in Execution.

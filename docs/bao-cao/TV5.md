@@ -1,5 +1,44 @@
 # TV5 — Phase 2.4, ngày 03/12/2026
 
+## Phase 2.10 — Payment Exact Evaluation Reader (04/12/2026)
+
+### Git và hợp đồng
+
+- Payment `main` được fetch và fast-forward tới `origin/main` `803cecd4c47e0ce771fa6fdf633a223af863625e`;
+  nhánh mới `feat/tv5-payment-evaluation-pin` bắt đầu từ commit đó. Worktree TV5 cũ đều sạch và
+  được giữ nguyên.
+- Đối chiếu Decision PR #11: đang mở, chưa merge. PR bổ sung GET
+  `/api/v1/evaluations/{evaluationId}` và `/trace`; route dùng `engine:read`, lọc theo tổ chức và
+  trả `404 DECISION_NOT_FOUND` với ID không tồn tại hoặc ngoài tổ chức. Chưa kiểm chứng route trên
+  runtime triển khai.
+
+### Phần TV5 triển khai
+
+- `DecisionReader.read()` dùng endpoint exact-by-ID khi expectation có evaluationId hợp lệ UUID;
+  kiểm tra response giữ đúng ID, milestoneId, contractId, `persisted=true`, `dryRun=false`, số tiền
+  canonical nguyên đồng, `decisionSha256` theo digest hiện có, `factsSha256` đúng định dạng và các
+  tham chiếu trusted nếu được truyền. Không tính lại tiền, facts hash hoặc chạy Decision Engine.
+- 404 của endpoint exact được giữ nguyên; không thử GET latest. Không có evaluationId thì tiếp tục
+  gọi GET `/decisions/{milestoneId}` như read-only preflight cũ. Bearer token và request ID tiếp tục
+  được ServiceClient chuyển tiếp.
+- Chưa nối ID từ Execution vào `readSnapshot` hoặc luồng confirm/tạo lệnh. Reader là khả năng độc
+  lập; không đổi schema PaymentOrder, quyền, flag, hoặc hành vi 503 đang chặn S4. Không thêm trace
+  reader; hai route trace của Decision chưa được gọi bởi Payment.
+
+### Kiểm thử và giới hạn
+
+- Test bổ sung dùng HTTP stand-in: exact endpoint thành công; 404 cho thiếu ID và phạm vi tổ chức;
+  ID response sai; milestone/contract sai; hash/tiền sai; HOLD/REJECT; timeout/5xx; xác nhận request
+  GET duy nhất, không fallback và không gửi POST. DecisionReader suite: 45 pass, 0 fail. Đây không
+  phải E2E.
+- Node 24.22.3: typecheck, lint, format:check, build, check:base và full `pnpm test` đều đạt.
+  Full test: chassis/scripts 79 pass, 4 skip; service/gateway 247 pass, 3 skip; smoke service đạt.
+  Skip do thiếu `DATABASE_URL` (3 test) và `BUS_URL` (4 test). OpenAPI Payment không đổi vì không
+  thêm API công khai ở Payment.
+- API chưa được xác minh runtime thật vì Decision PR #11 chưa merge. Việc wire vào S4 còn phụ thuộc
+  TV4 cung cấp evaluationId ghim cùng dữ liệu xác nhận của Execution, và Decision PR #11 được merge/
+  triển khai. Không gọi POST `/payment-orders` hoặc `/evaluations`.
+
 ## Phase 2.6 — Members runtime read integration
 
 ### Git và nguồn API
