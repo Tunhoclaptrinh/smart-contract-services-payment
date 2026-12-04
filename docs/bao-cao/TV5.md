@@ -1,5 +1,52 @@
 # TV5 — Phase 2.4, ngày 03/12/2026
 
+## Phase 2.11 — Bank Simulator & F2 preparation (04/12/2026)
+
+### Git và phạm vi
+
+- Fetch Payment trước khi triển khai; nhánh mới `feat/tv5-bank-simulator-f2` tạo riêng từ
+  `origin/main=803cecd4c47e0ce771fa6fdf633a223af863625e`. Worktree Phase 2.10 vẫn nguyên trạng ở
+  `feat/tv5-payment-evaluation-pin` / `2df9df9f`; không cherry-pick, không sửa Decision hoặc Execution.
+- Thêm tiến trình Bank Simulator độc lập, chỉ bind `127.0.0.1`, với GET health/tra cứu, POST
+  idempotent theo `Idempotency-Key` và metrics F2. Trạng thái chỉ lưu trong memory process. BankClient
+  dùng ServiceClient với timeout 3000 ms, retries 2, breaker 5/10s/10s và bulkhead 5; chưa wire vào
+  PaymentOrdersService.
+- Payment OpenAPI không đổi; simulator không phải public Payment API hoặc gateway route. Không gọi
+  runtime thật, không tạo PaymentOrder, reservation, settlement event hoặc callback.
+
+### Thí nghiệm local
+
+- Slow bank: delay 5000 ms, timeout 3000 ms; client call đầu mất 3134 ms, simulator thấy một kết nối
+  đóng khi đang PROCESSING, retry cùng key nhận PENDING; GET sau đó đối soát SETTLED. Một transfer duy
+  nhất được tạo.
+- Failure rate: 100 giao dịch unique, seed `tv5-f2-seed-2026-12-04`; 70 SETTLED / 30 FAILED, đúng
+  30.0%. Sample chạy delay 0 ms để đo riêng outcome ngân hàng.
+- Circuit breaker dùng HTTP fault stand-in trả 503 liên tục: CLOSED → OPEN → HALF_OPEN → CLOSED; sau
+  5 lỗi upstream, một request bị từ chối khi OPEN và không tới server; thời gian mở quan sát 10009 ms
+  trên cấu hình 10000 ms.
+- Duplicate: 5 lệnh đồng thời cùng key/payload tạo 1 transfer, có 5 duplicate attempts và 0 duplicate
+  settlement. Outcome cuối trong lần chạy này là FAILED, được tra cứu cùng transfer ID.
+- Bulkhead: trong 10 lệnh đồng thời, 5 được nhận và 5 bị từ chối trước khi gửi tới simulator.
+
+### Metrics và kiểm tra
+
+- Tổng: 149 simulator requests, 107 unique transfers, 11 duplicate attempts, 0 duplicate settlements;
+  76 thành công và 31 thất bại (failure rate tổng 29.0%). Client timeout: 7/23 ServiceClient calls
+  (30.4%); client upstream errors: 5/23 (21.7%); breaker rejection: 1/7 breaker calls (14.3%). Các tỷ
+  lệ này tách riêng, không gộp bank failures, client errors, timeout, breaker hoặc bulkhead.
+- Simulator có 11 response PENDING, sau đó 7 transfer được đối soát cuối; cuối harness còn 0 transfer
+  PROCESSING. Đây là số liệu simulator, không phải PaymentOrder.PENDING. File kết quả: `service/integration/f2-results/metrics.json`, `metrics.md`; cách chạy và định nghĩa metrics ở `service/integration/F2_PREPARATION.md`.
+- Unit/HTTP stand-in suite: 10 pass, 0 fail; bao gồm idempotency, conflict payload, concurrent duplicate,
+  timeout/đối soát, seed reproducibility, breaker, bulkhead, header key/request ID. Harness local chạy
+  thành công; không phải F2 E2E hoặc test ngân hàng triển khai thật.
+
+### Giới hạn còn lại
+
+- S4 vẫn chưa làm: TV4 cần reservation/compensation/cancellation và evaluation pinning; TV1 cần service
+  identity khi kết nối liên service triển khai. Simulator memory mất dữ liệu khi process restart.
+- Không mở MILESTONE_ID_VERIFIED, không đổi PaymentOrder schema, không gắn BankClient vào luồng tạo
+  lệnh, không phát payment.settled, không tuyên bố S4/F2 E2E hoàn tất.
+
 ## Phase 2.10 — Payment Exact Evaluation Reader (04/12/2026)
 
 ### Git và hợp đồng

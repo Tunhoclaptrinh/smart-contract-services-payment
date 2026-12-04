@@ -3,6 +3,16 @@
 Thay đổi của service này; mới nhất ở trên. `CHANGELOG.md` ở gốc repo là của phần nền (kéo từ repo
 cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 
+## 2026-12-04 — Phase 2.11: bank simulator và F2 preparation
+
+- Thêm tiến trình bank simulator loopback với delay/failure/seed cấu hình qua environment, POST
+  idempotent theo Idempotency-Key, status lookup sau timeout và metrics cục bộ.
+- Thêm BankClient dùng ServiceClient sẵn có với timeout/retry/circuit breaker/bulkhead; chưa wire
+  vào PaymentOrdersService. Thêm F2 harness cho slow, 30% failure, breaker, duplicate và bulkhead;
+  xuất metrics JSON/Markdown.
+- Test HTTP stand-in/local; không gọi service triển khai, không tạo PaymentOrder, reservation hoặc
+  payment.settled; không triển khai S4/F2 E2E.
+
 ## 2026-12-04 — Phase 2.10: đọc Evaluation theo evaluationId
 
 - DecisionReader dùng GET `/evaluations/{evaluationId}` khi có ID được caller cung cấp; xác nhận ID
