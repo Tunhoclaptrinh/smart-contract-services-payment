@@ -29,6 +29,9 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | `payment-orders/execution-reader.ts` | GET mốc, hợp đồng và eligibility qua ServiceClient; kiểm ID, cấu trúc, tiền, sequence, bên mua và snapshot |
 | `payment-orders/execution-members-reader.ts` | Reader GET Execution members; giữ nguyên duty/scope null, đối chiếu assignment theo sequence; gọi bằng token người dùng, không cấp quyền |
 | `payment-orders/decision-reader.ts` | GET quyết định đã lưu; kiểm ID, tiền, bộ luật/hash, không chấm lại và không xác nhận reservation |
+| `bank-simulator/main.ts` | Entrypoint độc lập cho ngân hàng giả lập; chỉ bind loopback, không thuộc Nest Payment hoặc gateway |
+| `bank-simulator/bank-simulator.ts` | HTTP simulator, idempotency, delayed result, seeded outcome và metrics cục bộ |
+| `bank-simulator/bank-client.ts` | Wrapper ServiceClient cho F2; timeout/retry/breaker/bulkhead; chưa được PaymentOrdersService sử dụng |
 | `payment-orders/payment-orders.service.ts` | Tạo (kiểm tổ chức, quyết định, tiền; ghi lệnh, nhật ký, sự kiện cùng giao dịch), liệt kê, xem theo phạm vi bản ghi |
 | `payment-orders/payment-orders.controller.ts` | Route `/payment-orders`, quyền `payments:transfer`, idempotency theo tổ chức |
 | `payment-orders/idempotency.ts` | `Idempotency-Key` trên `IdempotencyStore` của chassis: khoá gắn với (tổ chức, người gọi) từ token; chỉ trả lại khi người gọi còn đọc được lệnh |
@@ -85,6 +88,29 @@ Chi tiết ở `service/openapi.yaml`. Mỗi endpoint có ít nhất một lỗi
 | `POST /payment-orders/{id}/approval` | phê duyệt tài chính | 409 `ALREADY_APPROVED`; 403 | chưa làm |
 | `POST /payment-orders/{id}/retry` | phê duyệt tài chính | 409 `ALREADY_SETTLED` | chưa làm |
 | `POST /bank-callbacks` | ngân hàng (chữ ký HMAC) | 401 | chưa làm |
+
+## Bank simulator độc lập (F2 preparation)
+
+Đây là tiến trình thử nghiệm riêng, không phải endpoint Payment, không có gateway route và không
+được gọi từ PaymentOrdersService. Tiến trình chỉ bind `127.0.0.1`; trạng thái lưu trong memory của
+tiến trình và mất khi tiến trình dừng.
+
+| Phương thức, đường dẫn của tiến trình simulator | Kết quả |
+| --- | --- |
+| `GET /health` | Health check |
+| `POST /api/v1/transfers` + `Idempotency-Key` | Nhận `orderId`, `amountVnd`; `202`/`PENDING` khi xử lý, `200`/`SETTLED` hoặc `FAILED` khi xong; cùng key/payload replay, payload khác `409 IDEMPOTENCY_KEY_REUSED` |
+| `GET /api/v1/transfers/by-idempotency-key/{key}` | Tra cứu `PROCESSING`, `SETTLED` hoặc `FAILED` |
+| `GET /api/v1/__f2/metrics` | Bộ đếm cục bộ phục vụ harness; không được route qua Payment/gateway |
+
+`BANK_SIMULATOR_PORT` mặc định 3999, `BANK_SIMULATOR_DELAY_MS` mặc định 5000,
+`BANK_SIMULATOR_FAILURE_RATE` mặc định 0.30 và `BANK_SIMULATOR_SEED` mặc định cố định cho F2.
+Khởi động riêng sau khi build bằng `node service/dist/bank-simulator/main.js`; chạy thí nghiệm bằng
+`node service/integration/f2-harness.mjs`. Harness tạo các báo cáo `f2-results/metrics.json` và
+`f2-results/metrics.md`.
+
+BankClient dùng ServiceClient với timeout 3000 ms, retries 2, breaker 5 lỗi/10 giây/mở 10 giây và
+bulkhead 5 request. POST chuyển cùng `Idempotency-Key` qua retry. Đây chỉ là kiểm chứng simulator/
+chassis; không triển khai S4, không tạo PaymentOrder và không phát sự kiện settlement.
 
 ## Sự kiện
 
