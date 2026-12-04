@@ -11,11 +11,13 @@ const { DecisionReader } = readerModule;
 const expected = {
   milestoneId: "contract:1",
   contractId: "contract",
-  evaluationId: "41173012-b6dc-486d-b35b-bce069d440d7",
 };
+const evaluationId = "41173012-b6dc-486d-b35b-bce069d440d7";
+const pinned = { ...expected, evaluationId };
 const result = () =>
   sealDecision({
     ...expected,
+    evaluationId,
     persisted: true,
     dryRun: false,
     decision: "RELEASE",
@@ -64,8 +66,8 @@ async function fixture(
   };
 }
 
-function rejects(reader, status, code) {
-  return assert.rejects(reader.read(expected, "user-token"), (error) => {
+function rejects(reader, status, code, expectation = expected) {
+  return assert.rejects(reader.read(expectation, "user-token"), (error) => {
     assert.equal(error.getStatus(), status);
     assert.ok(JSON.stringify(error.getResponse()).includes(code));
     return true;
@@ -79,7 +81,7 @@ test("reads RELEASE with the user token and request id, using GET only", async (
     () => reader.read(expected, "user-token"),
   );
   assert.deepEqual(found, {
-    evaluationId: expected.evaluationId,
+    evaluationId,
     decision: "RELEASE",
     decisionSha256: decisionDigest(result()),
     payableVnd: "101",
@@ -89,6 +91,29 @@ test("reads RELEASE with the user token and request id, using GET only", async (
   assert.equal(calls[0].url, "/api/v1/decisions/contract%3A1");
   assert.equal(calls[0].headers.authorization, "Bearer user-token");
   assert.equal(calls[0].headers["x-request-id"], "tv5-reader-1");
+});
+
+test("reads exactly the pinned evaluation ID with GET only", async (t) => {
+  const { reader, calls } = await fixture(t);
+  const found = await auditContext.run(
+    {
+      requestId: "tv5-pinned-evaluation",
+      method: "POST",
+      path: "/payment-orders",
+    },
+    () => reader.read(pinned, "user-token"),
+  );
+  assert.deepEqual(found, {
+    evaluationId,
+    decision: "RELEASE",
+    decisionSha256: decisionDigest(result()),
+    payableVnd: "101",
+  });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "GET");
+  assert.equal(calls[0].url, `/api/v1/evaluations/${evaluationId}`);
+  assert.equal(calls[0].headers.authorization, "Bearer user-token");
+  assert.equal(calls[0].headers["x-request-id"], "tv5-pinned-evaluation");
 });
 
 test("reads PENALTY without rounding or changing the amount", async (t) => {
@@ -160,7 +185,7 @@ for (const [name, change] of Object.entries(invalid)) {
         : name === "wrong contract"
           ? "DECISION_CONTRACT_MISMATCH"
           : "UPSTREAM_ERROR";
-    await rejects(reader, 502, code);
+    await rejects(reader, 502, code, pinned);
   });
 }
 
@@ -171,17 +196,53 @@ for (const decision of ["HOLD", "REJECT"]) {
     body.paysOut = false;
     body.amounts.payableVnd = "0";
     const { reader } = await fixture(t, { body: sealDecision(body) });
-    await rejects(reader, 409, "DECISION_NOT_PAYABLE");
+    await rejects(reader, 409, "DECISION_NOT_PAYABLE", pinned);
   });
 }
 
-test("refuses a newer evaluation instead of silently accepting it", async (t) => {
-  const body = {
+test("refuses a different response ID from the exact-by-ID endpoint", async (t) => {
+  const body = sealDecision({
     ...result(),
     evaluationId: "5bf28517-85eb-48de-a830-911356d458cf",
-  };
-  const { reader } = await fixture(t, { body });
-  await rejects(reader, 409, "DECISION_CHANGED");
+  });
+  const { reader, calls } = await fixture(t, { body });
+  await rejects(reader, 502, "DECISION_EVALUATION_MISMATCH", pinned);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "GET");
+  assert.equal(calls[0].url, `/api/v1/evaluations/${evaluationId}`);
+});
+
+test("refuses a malformed requested evaluation ID without making an upstream call", async (t) => {
+  const { reader, calls } = await fixture(t);
+  await rejects(reader, 502, "UPSTREAM_ERROR", {
+    ...expected,
+    evaluationId: "not-a-uuid",
+  });
+  assert.equal(calls.length, 0);
+});
+
+test("preserves a missing exact evaluation as 404 without falling back to latest", async (t) => {
+  const { reader, calls } = await fixture(t, {
+    status: 404,
+    body: { code: "DECISION_NOT_FOUND" },
+  });
+  await rejects(reader, 404, "DECISION_NOT_FOUND", pinned);
+  assert.deepEqual(
+    calls.map(({ method, url }) => ({ method, url })),
+    [{ method: "GET", url: `/api/v1/evaluations/${evaluationId}` }],
+  );
+});
+
+test("preserves organization-scoped 404 for an exact evaluation owned elsewhere", async (t) => {
+  const { reader, calls } = await fixture(t, {
+    status: 404,
+    body: { code: "DECISION_NOT_FOUND" },
+  });
+  await rejects(reader, 404, "DECISION_NOT_FOUND", pinned);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "GET");
+  assert.equal(calls[0].url, `/api/v1/evaluations/${evaluationId}`);
+  assert.equal(calls[0].headers.authorization, "Bearer user-token");
 });
 
 for (const [status, output, code] of [
@@ -196,14 +257,14 @@ for (const [status, output, code] of [
 ]) {
   test(`maps upstream ${status} without retry`, async (t) => {
     const { reader, calls } = await fixture(t, { status, body: { code } });
-    await rejects(reader, output, code);
+    await rejects(reader, output, code, pinned);
     assert.equal(calls.length, 1);
   });
 }
 
 test("times out without retry", async (t) => {
   const { reader, calls } = await fixture(t, { delay: 250, timeoutMs: 50 });
-  await rejects(reader, 504, "UPSTREAM_TIMEOUT");
+  await rejects(reader, 504, "UPSTREAM_TIMEOUT", pinned);
   assert.equal(calls.length, 1);
 });
 
@@ -216,7 +277,7 @@ test("refuses an unreachable service", async () => {
   const reader = new DecisionReader(
     new ServiceClient("decision", `http://127.0.0.1:${port}`, { retries: 0 }),
   );
-  await rejects(reader, 503, "UPSTREAM_UNAVAILABLE");
+  await rejects(reader, 503, "UPSTREAM_UNAVAILABLE", pinned);
 });
 
 test("default client reads DECISION_URL", async (t) => {
@@ -249,7 +310,7 @@ for (const [name, change] of Object.entries({
     const body = result();
     change(body);
     const { reader } = await fixture(t, { body });
-    await rejects(reader, 502, "UPSTREAM_ERROR");
+    await rejects(reader, 502, "UPSTREAM_ERROR", pinned);
   });
 }
 
@@ -257,14 +318,14 @@ test("detects a well-formed but incorrect decision hash", async (t) => {
   const body = result();
   body.reproducibility.decisionSha256 = "0".repeat(64);
   const { reader } = await fixture(t, { body });
-  await rejects(reader, 502, "DECISION_HASH_MISMATCH");
+  await rejects(reader, 502, "DECISION_HASH_MISMATCH", pinned);
 });
 
 for (const field of ["decisionSha256", "factsSha256"]) {
   test(`rejects a ${field} reference belonging to another evaluation`, async (t) => {
     const { reader } = await fixture(t);
     await assert.rejects(
-      reader.read({ ...expected, [field]: "0".repeat(64) }, "token"),
+      reader.read({ ...pinned, [field]: "0".repeat(64) }, "token"),
       (error) => {
         assert.equal(error.getStatus(), 409);
         assert.match(JSON.stringify(error.getResponse()), /DECISION_CHANGED/);
@@ -281,7 +342,7 @@ test("reads latest with all matching references but cannot establish an Executio
     { ...expected, ...body.reproducibility },
     "token",
   );
-  assert.equal(found.evaluationId, expected.evaluationId);
+  assert.equal(found.evaluationId, evaluationId);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].method, "GET");
 });
