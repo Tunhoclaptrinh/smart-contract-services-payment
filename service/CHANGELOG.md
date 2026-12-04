@@ -13,6 +13,15 @@ cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 - Test HTTP stand-in/local; không gọi service triển khai, không tạo PaymentOrder, reservation hoặc
   payment.settled; không triển khai S4/F2 E2E.
 
+## 2026-12-04 — Phase 2.10: đọc Evaluation theo evaluationId
+
+- DecisionReader dùng GET `/evaluations/{evaluationId}` khi có ID được caller cung cấp; xác nhận ID
+  response và không fallback sang GET latest. Khi không có ID, hành vi GET latest giữ nguyên.
+- Thêm HTTP stand-in tests cho exact-ID, 404/cross-organization 404, response mismatch, hash, tiền,
+  HOLD/REJECT, timeout, 5xx, request ID/token và chỉ dùng GET.
+- Chưa wire ID từ Execution vào readSnapshot/confirm; không mở S3/S4, không tạo Payment Order, không
+  gọi POST upstream, không thay đổi schema hoặc quyền.
+
 ## 2026-12-03 — Phase 2.7.1: kiểm tra sequence Execution
 
 - So sánh sequence của milestone detail với milestone cùng ID trong contract; sai khác trả 502

@@ -177,8 +177,10 @@ Những gì làm khác hoặc tốt hơn bản cũ, và vì sao (dùng cho báo 
   reproducibility.decisionSha256. Hash mới kiểm định dạng, không tái tính. Không dùng rawPenaltyVnd.
   Chỉ dùng BigInt kiểm bất biến, không tính/làm tròn số chi. Số lớn hơn Number.MAX_SAFE_INTEGER cũng
   vượt trần 10^12 hiện tại nên bị từ chối 502; không đổi thành Number rồi làm mất chính xác.
-- Adapter hỗ trợ evaluationId kỳ vọng nếu tương lai có reservation. Preflight hiện không có ID
-  được ghim, nên không tuyên bố chống quyết định thay đổi giữa bước; sau đọc vẫn luôn 503.
+- Khi caller cung cấp evaluationId, DecisionReader đọc đúng GET /evaluations/{evaluationId}, xác
+  nhận ID trong response và không fallback sang kết quả mới nhất. Không có ID thì read-only
+  preflight giữ GET /decisions/{milestoneId}. Read snapshot hiện chưa nhận ID từ Execution, chưa
+  dùng nhánh exact-by-ID trong confirm/tạo lệnh; kết quả đọc đầy đủ vẫn luôn bị chặn với 503.
 - 409 MILESTONE_NOT_ELIGIBLE khi eligible=false; HOLD/REJECT trả DECISION_NOT_PAYABLE; lỗi upstream
   4xx giữ status/code; dữ liệu sai 502, mất kết nối 503, timeout 504. Không ghi order/audit/outbox tạo
   lệnh khi lỗi hoặc chưa có S4. IdempotencyStore có thể ghi/nhả dấu yêu cầu theo cơ chế sẵn có.
@@ -273,3 +275,16 @@ Kết quả runtime và các giới hạn stack local nằm ở docs/bao-cao/TV5
 - ExecutionMembersReader được gọi trong read snapshot runtime; assignment vẫn chỉ là metadata,
   không cấp quyền. Regression tests dùng HTTP stand-in, gồm ID import `APP-HTTP-1:1` và các ca
   mismatch/malformed sequence; không phải kiểm thử E2E với Execution triển khai thật.
+
+## Phase 2.10 — đọc Evaluation chính xác theo ID
+
+- DecisionReader chọn GET `/evaluations/{evaluationId}` khi caller cung cấp UUID. API này được
+  mô tả trong Decision PR #11; không dùng GET latest làm phương án dự phòng nếu API trả 404 hoặc
+  lỗi. Response phải cùng evaluationId, milestoneId và contractId đã yêu cầu; `persisted=true`,
+  `dryRun=false`, hash hợp lệ và tiền là chuỗi đồng nguyên theo quy tắc hiện có.
+- Không có evaluationId thì giữ nguyên GET `/decisions/{milestoneId}` cho read-only preflight.
+  ServiceClient tiếp tục chuyển tiếp Bearer token và request ID; quyền/phạm vi tổ chức được Decision
+  kiểm tra từ token. Reader trace chưa được thêm vì không cần để đọc Evaluation này.
+- Luồng `readSnapshot` chưa được wire với evaluationId từ Execution; không đổi PaymentOrder schema,
+  không mở tạo lệnh, không gọi POST upstream và không triển khai S3/S4. Test mới dùng HTTP stand-in,
+  không phải runtime E2E.
