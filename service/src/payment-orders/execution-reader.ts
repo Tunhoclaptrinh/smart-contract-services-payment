@@ -35,10 +35,18 @@ export interface ExecutionMilestone {
   sequence: number;
   plannedVnd: string;
   status: Status;
+  evaluation?: {
+    evaluationId: string;
+    decisionSha256: string;
+    payableVnd: string;
+  };
 }
 
 function milestone(value: unknown): ExecutionMilestone {
   const item = object(value);
+  const evaluation =
+    item.evaluation === undefined ? undefined : object(item.evaluation);
+  const amounts = evaluation ? object(evaluation.amounts) : undefined;
   if (
     !isText(item.id) ||
     !isText(item.contractId) ||
@@ -54,6 +62,18 @@ function milestone(value: unknown): ExecutionMilestone {
     !isStorableAmount(item.plannedVnd) ||
     !status(item.status) ||
     !Array.isArray(item.pending)
+  )
+    throw new BadGatewayException("UPSTREAM_ERROR");
+  if (
+    evaluation &&
+    (evaluation.persisted !== true ||
+      typeof evaluation.evaluationId !== "string" ||
+      !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(
+        evaluation.evaluationId,
+      ) ||
+      typeof evaluation.decisionSha256 !== "string" ||
+      !/^[a-f0-9]{64}$/.test(evaluation.decisionSha256) ||
+      !isStorableAmount(amounts?.payableVnd))
   )
     throw new BadGatewayException("UPSTREAM_ERROR");
   for (const value of item.pending) {
@@ -83,6 +103,13 @@ function milestone(value: unknown): ExecutionMilestone {
     sequence: item.sequence as number,
     plannedVnd: item.plannedVnd,
     status: item.status,
+    ...(evaluation && {
+      evaluation: {
+        evaluationId: evaluation.evaluationId as string,
+        decisionSha256: evaluation.decisionSha256 as string,
+        payableVnd: amounts!.payableVnd as string,
+      },
+    }),
   };
 }
 
@@ -124,6 +151,8 @@ export class ExecutionReader {
       linked.plannedVnd !== item.plannedVnd
     )
       throw new BadGatewayException("UPSTREAM_ERROR");
+    if (JSON.stringify(linked.evaluation) !== JSON.stringify(item.evaluation))
+      throw new ConflictException("DECISION_CHANGED");
     if (buyer.id !== actor.organizationId)
       throw new ForbiddenException("BUYER_ONLY");
     const eligibility = object(

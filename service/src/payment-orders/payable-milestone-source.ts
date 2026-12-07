@@ -28,6 +28,7 @@ export interface PayableMilestone {
     decisionSha256: string;
     /** Whole VND as decided; payment never computes or rounds it. */
     payableVnd: string;
+    factsSha256?: string;
   };
 }
 
@@ -77,15 +78,22 @@ export function composePayableMilestoneReadSnapshot({
 }
 
 /**
- * Saga S4, steps before the order exists: execution marks the milestone `PAYMENT_REQUESTED` and
- * decision confirms the current decision. Read-only member assignment data cannot supply this
- * confirmation: execution still needs reservation, compensation and a pinned evaluation.
+ * Read upstream evidence for S4. The PaymentOrdersService owns reservation, compensation and
+ * confirmation; member assignment data is descriptive and never grants permission.
  */
 export abstract class PayableMilestoneSource {
   abstract confirm(request: ConfirmRequest): Promise<PayableMilestone>;
+  prepare?(request: ConfirmRequest): Promise<PayableMilestoneReadSnapshot>;
+  verifyPinned?(
+    snapshot: Pick<
+      PayableMilestoneReadSnapshot,
+      "milestoneId" | "contractId" | "decision"
+    >,
+    token: string,
+  ): Promise<void>;
 }
 
-/** Reads real dependencies, but never confirms S4 or writes an order. */
+/** Reads real dependencies and supplies pinned evidence to the S4 coordinator. */
 export class ReadOnlyPayableMilestoneSource extends PayableMilestoneSource {
   constructor(
     private readonly execution = new ExecutionReader(),
@@ -95,18 +103,22 @@ export class ReadOnlyPayableMilestoneSource extends PayableMilestoneSource {
     super();
   }
 
-  async readSnapshot({
-    milestoneId,
-    actor,
-    token,
-  }: ConfirmRequest): Promise<PayableMilestoneReadSnapshot> {
+  async readSnapshot(
+    { milestoneId, actor, token }: ConfirmRequest,
+    requirePin = false,
+  ): Promise<PayableMilestoneReadSnapshot> {
     const { milestone } = await this.execution.read(milestoneId, actor, token);
+    if (requirePin && !milestone.evaluation)
+      throw new BadGatewayException("EVALUATION_NOT_PINNED");
     const members = await this.members.read(milestone.contractId, token);
     const decision = await this.decisions.read(
       {
         milestoneId: milestone.id,
         contractId: milestone.contractId,
         plannedVnd: milestone.plannedVnd,
+        evaluationId: milestone.evaluation?.evaluationId,
+        decisionSha256: milestone.evaluation?.decisionSha256,
+        payableVnd: milestone.evaluation?.payableVnd,
       },
       token,
     );
@@ -121,9 +133,32 @@ export class ReadOnlyPayableMilestoneSource extends PayableMilestoneSource {
     return snapshot;
   }
 
+  prepare(request: ConfirmRequest) {
+    return this.readSnapshot(request, true);
+  }
+
+  async verifyPinned(
+    snapshot: Pick<
+      PayableMilestoneReadSnapshot,
+      "milestoneId" | "contractId" | "decision"
+    >,
+    token: string,
+  ) {
+    await this.decisions.read(
+      {
+        milestoneId: snapshot.milestoneId,
+        contractId: snapshot.contractId,
+        evaluationId: snapshot.decision.evaluationId,
+        decisionSha256: snapshot.decision.decisionSha256,
+        factsSha256: snapshot.decision.factsSha256,
+        payableVnd: snapshot.decision.payableVnd,
+      },
+      token,
+    );
+  }
+
   async confirm(_request: ConfirmRequest): Promise<PayableMilestone> {
-    // The runtime source now reads and validates Members along with the existing read-only checks.
-    // That snapshot still cannot reserve the milestone or pin S4, so no order is ever returned.
+    // Legacy read-only callers still cannot turn a snapshot into an order.
     await this.readSnapshot(_request);
     throw new ServiceUnavailableException("UPSTREAM_UNAVAILABLE");
   }

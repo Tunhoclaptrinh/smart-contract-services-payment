@@ -9,14 +9,15 @@ info:
     business `code`. Money is a canonical string of whole VND (`scw:money-vnd:v1`).
 
 
-    **Status: read-only integration.** The default source reads the milestone, contract, payment
+    **Status: Phase 2.14 S4 saga verified with HTTP stand-ins only.** The default source reads the milestone, contract, payment
     eligibility and contract members from execution, then the stored decision when eligible. The
     members response is checked against contractId and milestone sequence; its duty does not grant
     permission, and a null milestone scope is classified as `SCOPE_UNKNOWN`. Ineligible milestones
     answer `409 MILESTONE_NOT_ELIGIBLE`; dependency errors pass through or map to 502/503/504.
-    Even valid RELEASE/PENALTY reads end with `503 UPSTREAM_UNAVAILABLE`: execution still lacks the
-    S4 reservation/compensation contract and a pinned evaluation. No new order is written. Approval,
-    retry and bank callbacks are not served yet.
+    A valid pinned RELEASE/PENALTY evaluation may create an order after S4 reservation. Payment
+    persists the intent first, commits order, audit and outbox atomically, then confirms Execution.
+    Timeout recovery reads the same reservation ID. No E2E test with deployed Execution has run.
+    Bank transfer, settlement, approval and bank callbacks remain outside this phase.
 servers:
   - url: http://127.0.0.1:3000/api/v1
     description: through the gateway
@@ -52,12 +53,18 @@ paths:
         by a unique database index. Needs `payments:transfer` in the buyer organization.
 
 
+        The S4 reserve call uses the caller JWT and X-Payment-Key; GET, confirmation and cancellation
+        use X-Payment-Key. Pinned evaluation ID, decision hash, payable amount and facts hash must
+        agree. HOLD/REJECT cannot create an order. Failed confirmation leaves a committed order
+        pending for reconciliation, without cancellation.
+
         A repeat with the same `Idempotency-Key` and body answers the stored response with the same
         status (201) and `Idempotent-Replayed: true`. A key belongs to one caller in one
         organization (both taken from the token), and a repeat is answered only while the caller
         may still read the order. A request that fails frees its key. A request
         cut off by a crash keeps its key `IDEMPOTENCY_IN_PROGRESS` for 24 hours; read the outcome
-        with `GET /payment-orders?milestoneId=` and, when there is no order, send a new key.
+        with `GET /payment-orders?milestoneId=`. Reconcile a committed pending order with
+        `POST /payment-orders/{id}/reconcile`. The reservation intent stores only the key hash.
       x-permission: payments:transfer
       parameters:
         - name: Idempotency-Key
@@ -124,7 +131,8 @@ paths:
             }
         "409":
           description: >
-            `ORDER_EXISTS`, `MILESTONE_NOT_ELIGIBLE`, `DECISION_NOT_PAYABLE` (HOLD, REJECT), `IDEMPOTENCY_IN_PROGRESS`.
+            `ORDER_EXISTS`, `MILESTONE_NOT_ELIGIBLE`, `DECISION_NOT_PAYABLE` (HOLD, REJECT),
+            `RESERVATION_IN_PROGRESS`, `RESERVATION_CANCELLED`, `RESERVATION_STATE_CONFLICT`, `IDEMPOTENCY_IN_PROGRESS`.
             Business answers of execution or decision pass through with their own status and code.
           content:
             {
@@ -147,7 +155,8 @@ paths:
             `DECISION_MILESTONE_MISMATCH`,
             `DECISION_CONTRACT_MISMATCH` or `DECISION_PLANNED_AMOUNT_MISMATCH`: Decision does not
             match the Execution reference. `DECISION_HASH_MISMATCH`: the stored decision hash does
-            not match the documented digest of the returned evaluation. factsSha256 is checked
+            not match the documented digest of the returned evaluation. `RESERVATION_MISMATCH` means
+            the S4 response disagrees with the persisted intent. factsSha256 is checked
             for SHA-256 format; without original facts it is not recalculated.
           content:
             {
@@ -155,14 +164,14 @@ paths:
                 { schema: { $ref: "#/components/schemas/Problem" } },
             }
         "503":
-          description: "`UPSTREAM_UNAVAILABLE`: dependency unavailable, or read-only checks including Members and Decision succeeded but S4 reservation/compensation and a pinned evaluation are still unavailable. Missing dependency URLs return `UPSTREAM_NOT_CONFIGURED`."
+          description: "`UPSTREAM_UNAVAILABLE`: dependency unavailable. Missing or invalid S4 URL, secret or timeout configuration returns `UPSTREAM_NOT_CONFIGURED`."
           content:
             {
               application/problem+json:
                 { schema: { $ref: "#/components/schemas/Problem" } },
             }
         "504":
-          description: "`UPSTREAM_TIMEOUT`: a dependency exceeded the 3000 ms read timeout; no order is created and no S4 rollback is claimed."
+          description: "`UPSTREAM_TIMEOUT`: a dependency timed out. A reservation timeout leaves an intent for GET-based recovery; a confirmation timeout leaves the committed order pending."
           content:
             application/problem+json:
               schema: { $ref: "#/components/schemas/Problem" }
@@ -270,6 +279,36 @@ paths:
               application/problem+json:
                 { schema: { $ref: "#/components/schemas/Problem" } },
             }
+
+  /payment-orders/{id}/reconcile:
+    post:
+      tags: [payment-orders]
+      summary: Reconcile a committed order's S4 confirmation
+      description: >
+        Reads the same Execution reservation by ID. If RESERVED, repeats confirmation with the
+        committed order ID; if CONFIRMED, checks that order ID. Never creates another order or
+        outbox event and never cancels a committed order.
+      x-permission: payments:transfer
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The existing order after successful reconciliation.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OrderEnvelope" }
+        "403": { description: "`PERMISSION_DENIED`." }
+        "404":
+          {
+            description: "`RECORD_NOT_FOUND` or an upstream reservation not found.",
+          }
+        "409": { description: "`RESERVATION_STATE_CONFLICT`." }
+        "502": { description: "`RESERVATION_MISMATCH` or `UPSTREAM_ERROR`." }
+        "503":
+          {
+            description: "`UPSTREAM_UNAVAILABLE` or `UPSTREAM_NOT_CONFIGURED`.",
+          }
+        "504": { description: "`UPSTREAM_TIMEOUT`." }
 
 components:
   securitySchemes:
