@@ -1,0 +1,332 @@
+import {
+  BadGatewayException,
+  ConflictException,
+  ForbiddenException,
+  HttpException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
+import {
+  BaseService,
+  enqueue,
+  newEvent,
+  Repository,
+  type Actor,
+} from "@sc/nest-common";
+import { randomUUID } from "node:crypto";
+import {
+  PAYMENT_RESERVATION_INTENTS,
+  type ReservationIntent,
+} from "../payment-orders/reservation-intent";
+import {
+  PAYMENT_ORDERS,
+  type PaymentOrder,
+} from "../payment-orders/payment-order";
+import { BankClient, type BankTransferResponse } from "./bank-client";
+import {
+  BANK_TRANSFER_INTENTS,
+  type BankTransferStatus,
+  type TransferIntent,
+} from "./transfer-intent";
+
+type BankResult = Pick<
+  BankTransferResponse,
+  "transferId" | "orderId" | "amountVnd" | "status"
+>;
+export type TransferView = Omit<
+  TransferIntent,
+  "idempotencyKey" | "inFlightUntil"
+>;
+
+@Injectable()
+export class BankTransfersService {
+  constructor(
+    @Inject(Repository) private readonly repo: Repository,
+    @Inject(BaseService) private readonly base: BaseService,
+    @Inject(BankClient) private readonly bank: BankClient,
+  ) {}
+
+  private view(row: TransferIntent): TransferView {
+    const { idempotencyKey: _key, inFlightUntil: _lease, ...visible } = row;
+    return visible;
+  }
+
+  private async order(id: string, actor: Actor): Promise<PaymentOrder> {
+    if (actor.role !== "FINANCE_APPROVER")
+      throw new ForbiddenException("PERMISSION_DENIED");
+    const row = ((await this.repo.list(PAYMENT_ORDERS)) as PaymentOrder[]).find(
+      (item) => item.id === id,
+    );
+    if (!row || row.organizationId !== actor.organizationId)
+      throw new NotFoundException("RECORD_NOT_FOUND");
+    return row;
+  }
+
+  private async transfer(orderId: string): Promise<TransferIntent | undefined> {
+    return (
+      (await this.repo.list(BANK_TRANSFER_INTENTS)) as TransferIntent[]
+    ).find((row) => row.orderId === orderId);
+  }
+
+  private async confirmed(orderId: string) {
+    const intent = (
+      (await this.repo.list(PAYMENT_RESERVATION_INTENTS)) as ReservationIntent[]
+    ).find((row) => row.orderId === orderId);
+    if (!intent || intent.state !== "CONFIRMED")
+      throw new ConflictException("ORDER_NOT_CONFIRMED");
+  }
+
+  async send(orderId: string, actor: Actor): Promise<TransferView> {
+    const order = await this.order(orderId, actor);
+    await this.confirmed(orderId);
+    const now = new Date().toISOString();
+    const fresh: TransferIntent = {
+      id: randomUUID(),
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+      organizationId: order.organizationId,
+      orderId: order.id,
+      transferId: null,
+      idempotencyKey: `payment:${order.id}`,
+      amountVnd: order.amountVnd,
+      status: "PENDING",
+      attempts: 0,
+      reference: null,
+      error: null,
+      history: [],
+    };
+    try {
+      await this.repo.transact(
+        [BANK_TRANSFER_INTENTS],
+        (tables) => {
+          if (
+            (tables[BANK_TRANSFER_INTENTS] as TransferIntent[]).some(
+              (row) => row.orderId === orderId,
+            )
+          )
+            throw new ConflictException("TRANSFER_EXISTS");
+          tables[BANK_TRANSFER_INTENTS].push(fresh);
+        },
+        [
+          this.base.auditRecord(
+            "PAYMENT_TRANSFER_INTENT",
+            BANK_TRANSFER_INTENTS,
+            fresh.id,
+            actor,
+          ),
+        ],
+      );
+    } catch (error) {
+      if (
+        error instanceof ConflictException &&
+        error.message === "DUPLICATE_RECORD"
+      )
+        throw new ConflictException("TRANSFER_EXISTS");
+      throw error;
+    }
+    return this.dispatch(fresh, order, actor);
+  }
+
+  async get(orderId: string, actor: Actor): Promise<TransferView> {
+    await this.order(orderId, actor);
+    const row = await this.transfer(orderId);
+    if (!row) throw new NotFoundException("TRANSFER_NOT_FOUND");
+    return this.view(row);
+  }
+
+  async history(orderId: string, actor: Actor) {
+    const row = await this.get(orderId, actor);
+    return { orderId, transferId: row.transferId, attempts: row.history };
+  }
+
+  async reconcile(orderId: string, actor: Actor): Promise<TransferView> {
+    const order = await this.order(orderId, actor);
+    const row = await this.transfer(orderId);
+    if (!row) throw new NotFoundException("TRANSFER_NOT_FOUND");
+    if (row.status === "SETTLED" || row.status === "FAILED")
+      return this.view(row);
+    let remote: BankResult;
+    try {
+      remote = await this.bank.byIdempotencyKey(row.idempotencyKey);
+    } catch (error) {
+      if (!(error instanceof HttpException) || error.getStatus() !== 404)
+        throw error;
+      if (row.inFlightUntil && row.inFlightUntil > Date.now())
+        return this.view(row);
+      return this.dispatch(row, order, actor);
+    }
+    return this.record(row, order, actor, remote);
+  }
+
+  async retry(orderId: string, actor: Actor): Promise<TransferView> {
+    const current = await this.get(orderId, actor);
+    if (current.status === "SETTLED" || current.status === "FAILED")
+      throw new ConflictException("TRANSFER_FINAL");
+    return this.reconcile(orderId, actor);
+  }
+
+  private async claim(id: string, actor: Actor): Promise<TransferIntent> {
+    return this.repo.transact(
+      [BANK_TRANSFER_INTENTS],
+      (tables) => {
+        const row = (tables[BANK_TRANSFER_INTENTS] as TransferIntent[]).find(
+          (item) => item.id === id,
+        );
+        if (!row || row.status === "SETTLED" || row.status === "FAILED")
+          throw new ConflictException("TRANSFER_FINAL");
+        if (row.inFlightUntil && row.inFlightUntil > Date.now())
+          throw new ConflictException("TRANSFER_IN_PROGRESS");
+        row.inFlightUntil = Date.now() + 10_000;
+        row.attempts++;
+        row.history.push({
+          number: row.attempts,
+          actorId: actor.id,
+          at: new Date().toISOString(),
+          outcome: "SENDING",
+        });
+        row.version++;
+        row.updatedAt = new Date().toISOString();
+        return { ...row, history: [...row.history] };
+      },
+      [
+        this.base.auditRecord(
+          "PAYMENT_TRANSFER_DISPATCH",
+          BANK_TRANSFER_INTENTS,
+          id,
+          actor,
+        ),
+      ],
+    );
+  }
+
+  private async dispatch(
+    intent: TransferIntent,
+    order: PaymentOrder,
+    actor: Actor,
+  ): Promise<TransferView> {
+    const claimed = await this.claim(intent.id, actor);
+    try {
+      const response = await this.bank.transfer({
+        idempotencyKey: claimed.idempotencyKey,
+        orderId: claimed.orderId,
+        amountVnd: claimed.amountVnd,
+      });
+      return this.record(claimed, order, actor, response);
+    } catch (error) {
+      const code =
+        error instanceof HttpException ? error.message : "BANK_UNAVAILABLE";
+      await this.repo.transact(
+        [BANK_TRANSFER_INTENTS],
+        (tables) => {
+          const row = (tables[BANK_TRANSFER_INTENTS] as TransferIntent[]).find(
+            (item) => item.id === intent.id,
+          )!;
+          row.error = code;
+          row.inFlightUntil = undefined;
+          row.history[row.history.length - 1].outcome = code;
+          row.version++;
+          row.updatedAt = new Date().toISOString();
+        },
+        [
+          this.base.auditRecord(
+            "PAYMENT_TRANSFER_ERROR",
+            BANK_TRANSFER_INTENTS,
+            intent.id,
+            actor,
+          ),
+        ],
+      );
+      throw error;
+    }
+  }
+
+  private async record(
+    intent: TransferIntent,
+    order: PaymentOrder,
+    actor: Actor,
+    remote: BankResult,
+  ): Promise<TransferView> {
+    if (
+      remote.orderId !== order.id ||
+      remote.amountVnd !== intent.amountVnd ||
+      !remote.transferId
+    )
+      throw new BadGatewayException("BANK_TRANSFER_MISMATCH");
+    const status: BankTransferStatus =
+      remote.status === "PENDING" ? "PROCESSING" : remote.status;
+    if (intent.transferId && intent.transferId !== remote.transferId)
+      throw new BadGatewayException("BANK_TRANSFER_MISMATCH");
+    return this.repo.transact(
+      [BANK_TRANSFER_INTENTS, "outbox"],
+      (tables) => {
+        const row = (tables[BANK_TRANSFER_INTENTS] as TransferIntent[]).find(
+          (item) => item.id === intent.id,
+        )!;
+        if (row.transferId && row.transferId !== remote.transferId)
+          throw new BadGatewayException("BANK_TRANSFER_MISMATCH");
+        if (row.status === "SETTLED" || row.status === "FAILED")
+          return this.view(row);
+        const terminal = status === "SETTLED" || status === "FAILED";
+        row.status = status;
+        row.transferId = remote.transferId;
+        row.reference = remote.transferId;
+        row.error = status === "FAILED" ? "BANK_FAILED" : null;
+        row.inFlightUntil = undefined;
+        if (
+          row.history.length &&
+          row.history[row.history.length - 1].outcome === "SENDING"
+        )
+          row.history[row.history.length - 1].outcome = status;
+        else
+          row.history.push({
+            number: row.attempts,
+            actorId: actor.id,
+            at: new Date().toISOString(),
+            outcome: `RECONCILED_${status}`,
+          });
+        row.version++;
+        row.updatedAt = new Date().toISOString();
+        if (terminal) {
+          const recipientIds = [
+            ...new Set(order.members.map((member) => member.userId)),
+          ];
+          enqueue(
+            tables,
+            newEvent({
+              type: status === "SETTLED" ? "payment.settled" : "payment.failed",
+              source: "payment",
+              subject: { resource: PAYMENT_ORDERS, id: order.id },
+              organizationId: order.organizationId,
+              actor,
+              data:
+                status === "SETTLED"
+                  ? {
+                      orderId: order.id,
+                      milestoneId: order.milestoneId,
+                      amountVnd: order.amountVnd,
+                      recipientIds,
+                    }
+                  : {
+                      orderId: order.id,
+                      milestoneId: order.milestoneId,
+                      reason: "BANK_FAILED",
+                      recipientIds,
+                    },
+            }),
+          );
+        }
+        return this.view(row);
+      },
+      [
+        this.base.auditRecord(
+          "PAYMENT_TRANSFER_RESULT",
+          BANK_TRANSFER_INTENTS,
+          intent.id,
+          actor,
+        ),
+      ],
+    );
+  }
+}

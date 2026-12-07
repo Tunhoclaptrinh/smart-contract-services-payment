@@ -28,6 +28,16 @@ export async function ensurePaymentStorage(
          ON "${schema}".records ((doc->>'milestoneId'))
          WHERE collection = 'payment-reservation-intents' AND doc->>'state' <> 'CANCELLED'`,
     );
+    await client.query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS records_payment_bank_order
+         ON "${schema}".records ((doc->>'orderId'))
+         WHERE collection = 'bank-transfer-intents'`,
+    );
+    await client.query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS records_payment_bank_key
+         ON "${schema}".records ((doc->>'idempotencyKey'))
+         WHERE collection = 'bank-transfer-intents'`,
+    );
   } finally {
     await client.end();
   }

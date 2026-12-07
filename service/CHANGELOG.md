@@ -3,6 +3,16 @@
 Thay đổi của service này; mới nhất ở trên. `CHANGELOG.md` ở gốc repo là của phần nền (kéo từ repo
 cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 
+## 2026-12-08 — Phase 2.15: Bank Integration
+
+- Thêm API Finance Approver gửi, xem, xem lịch sử, retry và reconcile bank transfer của Order đã
+  được S4 xác nhận. Chỉ gửi sau hành động POST rõ ràng; không đổi schema PaymentOrder cũ.
+- Thêm durable bank-transfer-intents, một key/payload cố định theo Order, PostgreSQL unique index
+  theo Order và key. BankClient POST không tự retry; sau timeout GET theo key rồi mới gửi lại nếu 404.
+- Ghi audit và outbox `payment.settled`/`payment.failed` atomically khi terminal, không phát trùng.
+  Đã kiểm với Bank Simulator local và HTTP stand-in; chưa tích hợp ngân hàng thật, chưa E2E với
+  Execution deployment hoặc consumer event, không thay Decision/Execution/frontend.
+
 ## 2026-12-07 — Phase 2.14: Payment S4 Reservation Saga
 
 - Pin evaluation từ Execution và GET đúng `/evaluations/{evaluationId}`; so khớp ID mốc/hợp đồng,

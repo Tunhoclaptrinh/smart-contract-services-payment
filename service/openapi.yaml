@@ -17,7 +17,8 @@ info:
     A valid pinned RELEASE/PENALTY evaluation may create an order after S4 reservation. Payment
     persists the intent first, commits order, audit and outbox atomically, then confirms Execution.
     Timeout recovery reads the same reservation ID. No E2E test with deployed Execution has run.
-    Bank transfer, settlement, approval and bank callbacks remain outside this phase.
+    Phase 2.15 adds explicit Finance Approver dispatch to the local Bank Simulator. Bank transfer
+    state is a separate durable resource; no real bank or production deployment is implied.
 servers:
   - url: http://127.0.0.1:3000/api/v1
     description: through the gateway
@@ -27,6 +28,7 @@ security:
   - bearer: []
 tags:
   - name: payment-orders
+  - name: bank-transfers
 paths:
   /health:
     get:
@@ -310,6 +312,169 @@ paths:
           }
         "504": { description: "`UPSTREAM_TIMEOUT`." }
 
+  /payment-orders/{orderId}/bank-transfers:
+    parameters:
+      - {
+          name: orderId,
+          in: path,
+          required: true,
+          schema: { type: string, format: uuid },
+        }
+    post:
+      tags: [bank-transfers]
+      summary: Explicitly send a confirmed payment order to the local bank simulator
+      description: >
+        Finance Approver of the buyer organization only. Persists one transfer intent and a stable
+        bank idempotency key before POST. A timeout leaves PENDING and requires reconciliation.
+        No request body or amount is accepted. PaymentOrder remains unchanged.
+      x-permission: payments:transfer
+      responses:
+        "200":
+          {
+            description: Bank transfer state,
+            content:
+              {
+                application/json:
+                  {
+                    schema:
+                      { $ref: "#/components/schemas/BankTransferEnvelope" },
+                  },
+              },
+          }
+        "401":
+          { description: "`AUTHENTICATION_REQUIRED` or `INVALID_SESSION`." }
+        "403": { description: "`PERMISSION_DENIED`." }
+        "404": { description: "`RECORD_NOT_FOUND`." }
+        "409":
+          {
+            description: "`ORDER_NOT_CONFIRMED`, `TRANSFER_EXISTS` or `TRANSFER_IN_PROGRESS`.",
+          }
+        "502":
+          {
+            description: "`BANK_TRANSFER_MISMATCH` or malformed bank response.",
+          }
+        "503": { description: "`UPSTREAM_UNAVAILABLE` or circuit open." }
+        "504":
+          {
+            description: "`UPSTREAM_TIMEOUT`; bank outcome is unknown and must be reconciled.",
+          }
+    get:
+      tags: [bank-transfers]
+      summary: Read persisted bank transfer state
+      x-permission: payments:transfer
+      responses:
+        "200":
+          {
+            description: Transfer state,
+            content:
+              {
+                application/json:
+                  {
+                    schema:
+                      { $ref: "#/components/schemas/BankTransferEnvelope" },
+                  },
+              },
+          }
+        "401":
+          { description: "`AUTHENTICATION_REQUIRED` or `INVALID_SESSION`." }
+        "403": { description: "`PERMISSION_DENIED`." }
+        "404": { description: "`RECORD_NOT_FOUND` or `TRANSFER_NOT_FOUND`." }
+
+  /payment-orders/{orderId}/bank-transfers/history:
+    get:
+      tags: [bank-transfers]
+      summary: Read dispatch and reconciliation history
+      x-permission: payments:transfer
+      parameters:
+        - {
+            name: orderId,
+            in: path,
+            required: true,
+            schema: { type: string, format: uuid },
+          }
+      responses:
+        "200":
+          description: Attempt history for this order.
+          content:
+            application/json:
+              schema:
+                { $ref: "#/components/schemas/BankTransferHistoryEnvelope" }
+        "401":
+          { description: "`AUTHENTICATION_REQUIRED` or `INVALID_SESSION`." }
+        "403": { description: "`PERMISSION_DENIED`." }
+        "404": { description: "`RECORD_NOT_FOUND` or `TRANSFER_NOT_FOUND`." }
+
+  /payment-orders/{orderId}/bank-transfers/reconcile:
+    post:
+      tags: [bank-transfers]
+      summary: Look up a pending bank instruction by its stable key
+      description: >
+        If the bank reports PROCESSING, SETTLED or FAILED, persist that result. If not found,
+        repeat the identical POST with the original key and amount. Never dispatch a new order.
+      x-permission: payments:transfer
+      parameters:
+        - {
+            name: orderId,
+            in: path,
+            required: true,
+            schema: { type: string, format: uuid },
+          }
+      responses:
+        "200":
+          {
+            description: Reconciled transfer,
+            content:
+              {
+                application/json:
+                  {
+                    schema:
+                      { $ref: "#/components/schemas/BankTransferEnvelope" },
+                  },
+              },
+          }
+        "401":
+          { description: "`AUTHENTICATION_REQUIRED` or `INVALID_SESSION`." }
+        "403": { description: "`PERMISSION_DENIED`." }
+        "404": { description: "`RECORD_NOT_FOUND` or `TRANSFER_NOT_FOUND`." }
+        "409": { description: "`TRANSFER_IN_PROGRESS`." }
+        "502": { description: "`BANK_TRANSFER_MISMATCH`." }
+        "503": { description: "Bank unavailable or circuit open." }
+        "504": { description: Bank timeout; result remains uncertain. }
+
+  /payment-orders/{orderId}/bank-transfers/retry:
+    post:
+      tags: [bank-transfers]
+      summary: Retry an unresolved bank instruction with the same key and body
+      x-permission: payments:transfer
+      parameters:
+        - {
+            name: orderId,
+            in: path,
+            required: true,
+            schema: { type: string, format: uuid },
+          }
+      responses:
+        "200":
+          {
+            description: Existing transfer after lookup or safe resend,
+            content:
+              {
+                application/json:
+                  {
+                    schema:
+                      { $ref: "#/components/schemas/BankTransferEnvelope" },
+                  },
+              },
+          }
+        "401":
+          { description: "`AUTHENTICATION_REQUIRED` or `INVALID_SESSION`." }
+        "403": { description: "`PERMISSION_DENIED`." }
+        "404": { description: "`RECORD_NOT_FOUND` or `TRANSFER_NOT_FOUND`." }
+        "409": { description: "`TRANSFER_FINAL` or `TRANSFER_IN_PROGRESS`." }
+        "502": { description: "`BANK_TRANSFER_MISMATCH`." }
+        "503": { description: Bank unavailable or circuit open. }
+        "504": { description: Bank timeout; result remains uncertain. }
+
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -335,8 +500,77 @@ components:
       type: string
       enum: [APPROVED, SENT, PENDING, FAILED]
       description: >
-        States of saga S4. Only `APPROVED` is produced so far: the order was built from a confirmed
-        paying decision and has not been sent anywhere.
+        Existing PaymentOrder status. Bank dispatch and settlement are tracked separately in
+        BankTransfer; the order remains APPROVED in this phase.
+    BankTransfer:
+      type: object
+      required:
+        [
+          id,
+          orderId,
+          organizationId,
+          transferId,
+          amountVnd,
+          status,
+          attempts,
+          reference,
+          error,
+          history,
+          createdAt,
+          updatedAt,
+        ]
+      properties:
+        id: { type: string, format: uuid }
+        orderId: { type: string, format: uuid }
+        organizationId: { type: string }
+        transferId: { type: [string, "null"] }
+        amountVnd: { $ref: "#/components/schemas/Vnd" }
+        status: { type: string, enum: [PENDING, PROCESSING, SETTLED, FAILED] }
+        attempts: { type: integer, minimum: 0 }
+        reference: { type: [string, "null"] }
+        error: { type: [string, "null"] }
+        history:
+          type: array
+          items:
+            type: object
+            required: [number, actorId, at, outcome]
+            properties:
+              number: { type: integer }
+              actorId: { type: string }
+              at: { type: string, format: date-time }
+              outcome: { type: string }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+      description: Bank key and dispatch lease are deliberately omitted from API responses.
+    BankTransferEnvelope:
+      type: object
+      required: [success, data, requestId]
+      properties:
+        success: { const: true }
+        data: { $ref: "#/components/schemas/BankTransfer" }
+        requestId: { type: string }
+    BankTransferHistoryEnvelope:
+      type: object
+      required: [success, data, requestId]
+      properties:
+        success: { const: true }
+        data:
+          type: object
+          required: [orderId, transferId, attempts]
+          properties:
+            orderId: { type: string, format: uuid }
+            transferId: { type: [string, "null"] }
+            attempts:
+              type: array
+              items:
+                type: object
+                required: [number, actorId, at, outcome]
+                properties:
+                  number: { type: integer }
+                  actorId: { type: string }
+                  at: { type: string, format: date-time }
+                  outcome: { type: string }
+        requestId: { type: string }
     PaymentOrder:
       type: object
       required:
