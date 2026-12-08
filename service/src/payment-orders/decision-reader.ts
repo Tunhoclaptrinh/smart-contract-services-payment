@@ -13,6 +13,7 @@ export interface DecisionExpectation {
   /** Optional trusted references; these are never read from a payment request body. */
   decisionSha256?: string;
   factsSha256?: string;
+  payableVnd?: string;
 }
 
 type DecisionSnapshot = PayableMilestone["decision"];
@@ -141,7 +142,9 @@ export class DecisionReader {
       (expected.decisionSha256 !== undefined &&
         expected.decisionSha256 !== reproducibility.decisionSha256) ||
       (expected.factsSha256 !== undefined &&
-        expected.factsSha256 !== reproducibility.factsSha256)
+        expected.factsSha256 !== reproducibility.factsSha256) ||
+      (expected.payableVnd !== undefined &&
+        expected.payableVnd !== amounts.payableVnd)
     )
       throw new ConflictException("DECISION_CHANGED");
     if (result.decision === "HOLD" || result.decision === "REJECT")
@@ -154,6 +157,7 @@ export class DecisionReader {
       decision: result.decision,
       decisionSha256: reproducibility.decisionSha256,
       payableVnd: amounts.payableVnd,
+      factsSha256: reproducibility.factsSha256,
     };
   }
 }

@@ -3,6 +3,18 @@
 Thay đổi của service này; mới nhất ở trên. `CHANGELOG.md` ở gốc repo là của phần nền (kéo từ repo
 cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 
+## 2026-12-07 — Phase 2.14: Payment S4 Reservation Saga
+
+- Pin evaluation từ Execution và GET đúng `/evaluations/{evaluationId}`; so khớp ID mốc/hợp đồng,
+  decisionSha256, payableVnd, factsSha256. Chỉ RELEASE/PENALTY có thể tạo lệnh.
+- Thêm Execution S4 adapter với JWT/khóa nội bộ theo route, timeout và schema kiểm chặt. Ghi
+  reservation intent trước HTTP PUT; GET để hòa giải timeout và PUT lặp lại cùng ID/body khi cần.
+- Order, audit và outbox ghi atomically. Transaction lỗi dẫn tới cancellation; confirmation lỗi
+  giữ Order ở trạng thái chờ và thêm endpoint reconcile an toàn. Unique index giới hạn intent
+  đang hiệu lực; chỉ lưu hash Idempotency-Key.
+- Đã kiểm bằng HTTP stand-in cho Execution S4 và Decision. Chưa E2E với Execution deployment thật.
+  Chưa tích hợp Bank Simulator, settled/failed, Decision engine hay frontend.
+
 ## 2026-12-04 — Phase 2.11: bank simulator và F2 preparation
 
 - Thêm tiến trình bank simulator loopback với delay/failure/seed cấu hình qua environment, POST

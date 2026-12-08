@@ -22,25 +22,27 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | --- | --- |
 | `main.ts` | Khởi động: `startPaymentService()` |
 | `app.ts` | Module của service (controller, provider, guard) và `bootstrapService`; nhận nguồn mốc được chi để test thay |
-| `storage.ts` | Index duy nhất "một mốc một lệnh" trên PostgreSQL; chỉ nhận `file` (dev, test) và `postgres` |
+| `storage.ts` | Index duy nhất cho một Order và một reservation còn hiệu lực trên mỗi mốc trong PostgreSQL; chỉ nhận `file` (dev, test) và `postgres` |
 | `payment-orders/milestone-id.ts` | Quy tắc `milestoneId`: không rỗng, không khoảng trắng đầu cuối, tối đa 2000 byte, không NUL hay surrogate lẻ |
 | `payment-orders/payment-order.ts` | Kiểu lệnh chi, trạng thái, `isPayableDecision` (BR-B10), phần lộ ra ngoài |
-| `payment-orders/payable-milestone-source.ts` | Nguồn mặc định ReadOnlyPayableMilestoneSource: đọc và ghép Execution/Members/Decision thành snapshot runtime chỉ đọc nhưng luôn chặn trước khi tạo lệnh; giữ nguồn Unavailable để kiểm thử |
-| `payment-orders/execution-reader.ts` | GET mốc, hợp đồng và eligibility qua ServiceClient; kiểm ID, cấu trúc, tiền, sequence, bên mua và snapshot |
+| `payment-orders/payable-milestone-source.ts` | Ghép Execution/Members/Decision thành snapshot; `prepare` yêu cầu evaluation pin, `verifyPinned` đọc lại đúng evaluation trước khi commit; giữ nguồn Unavailable để kiểm thử |
+| `payment-orders/execution-reader.ts` | GET mốc, hợp đồng và eligibility qua ServiceClient; giữ evaluationId, decisionSha256, payableVnd từ Execution |
 | `payment-orders/execution-members-reader.ts` | Reader GET Execution members; giữ nguyên duty/scope null, đối chiếu assignment theo sequence; gọi bằng token người dùng, không cấp quyền |
-| `payment-orders/decision-reader.ts` | GET quyết định đã lưu; kiểm ID, tiền, bộ luật/hash, không chấm lại và không xác nhận reservation |
+| `payment-orders/decision-reader.ts` | GET chính xác evaluation đã pin; kiểm ID, facts, tiền, bộ luật/hash; không fallback sang latest khi có ID |
+| `payment-orders/execution-reservation-client.ts` | Adapter HTTP S4: JWT cho reserve, khóa nội bộ cho GET/confirm/cancel, timeout, strict response và không retry mù |
+| `payment-orders/reservation-intent.ts` | Bản ghi durable của reservation và các trạng thái saga, chỉ lưu hash Idempotency-Key |
 | `bank-simulator/main.ts` | Entrypoint độc lập cho ngân hàng giả lập; chỉ bind loopback, không thuộc Nest Payment hoặc gateway |
 | `bank-simulator/bank-simulator.ts` | HTTP simulator, idempotency, delayed result, seeded outcome và metrics cục bộ |
 | `bank-simulator/bank-client.ts` | Wrapper ServiceClient cho F2; timeout/retry/breaker/bulkhead; chưa được PaymentOrdersService sử dụng |
-| `payment-orders/payment-orders.service.ts` | Tạo (kiểm tổ chức, quyết định, tiền; ghi lệnh, nhật ký, sự kiện cùng giao dịch), liệt kê, xem theo phạm vi bản ghi |
-| `payment-orders/payment-orders.controller.ts` | Route `/payment-orders`, quyền `payments:transfer`, idempotency theo tổ chức |
+| `payment-orders/payment-orders.service.ts` | Saga reservation → Order/audit/outbox atomic → confirmation; cancellation khi commit thất bại, reconcile khi kết quả HTTP chưa rõ |
+| `payment-orders/payment-orders.controller.ts` | Route `/payment-orders` và `/{id}/reconcile`, quyền `payments:transfer`, idempotency theo tổ chức |
 | `payment-orders/idempotency.ts` | `Idempotency-Key` trên `IdempotencyStore` của chassis: khoá gắn với (tổ chức, người gọi) từ token; chỉ trả lại khi người gọi còn đọc được lệnh |
 | `payment-orders/dto.ts` | Đầu vào: chỉ `milestoneId`; lọc, phân trang |
 
 ## Sơ đồ luồng
 
 Luồng chính của service (Mermaid). Sửa khi đổi luồng, thêm lời gọi sang service khác hoặc sự kiện.
-Nguồn mặc định đã nối các API đọc thật. Luồng runtime không thể ghi lệnh mới khi thiếu S4.
+Nguồn mặc định đã nối S4; preflight chỉ tạo Order khi có evaluation pin hợp lệ và reservation thành công.
 
 ```mermaid
 sequenceDiagram
@@ -54,11 +56,16 @@ sequenceDiagram
     P-->>P: 409 MILESTONE_NOT_ELIGIBLE, không ghi lệnh
   else eligible=true
     P->>E: GET /executions/{contractId}/members
-    P->>D: GET /decisions/{id}
+    P->>D: GET /evaluations/{evaluationId}
     alt HOLD/REJECT hoặc lỗi upstream
       D-->>P: lỗi 4xx hoặc 502/503/504
     else RELEASE/PENALTY hợp lệ
-      P-->>P: 503 UPSTREAM_UNAVAILABLE (chưa có reservation/compensation/pinned evaluation)
+      P->>P: Lưu reservation intent RESERVING
+      P->>E: PUT reservation (JWT + X-Payment-Key)
+      P->>D: GET pinned evaluation lần nữa
+      P->>P: Ghi Order + audit + outbox cùng transaction
+      P->>E: PUT confirmation (X-Payment-Key)
+      P->>P: Lưu CONFIRMED hoặc CONFIRMATION_PENDING
     end
   end
 ```
@@ -71,7 +78,7 @@ Chỉ service này ghi các bảng (collection) dưới đây; service khác h�
 | --- | --- | --- |
 | payments | Lệnh chi: `organizationId` (bên mua), `createdBy`, `members`, `contractId`, `milestoneId`, `amountVnd` (chuỗi đồng), `decision {evaluationId, decision, decisionSha256}`, `status`, `idempotency.keySha256` | **không**, cố ý: khai báo sẽ mở CRUD chung (sửa, xoá) trên lệnh chi |
 | idempotency-keys, outbox | Của chassis | không |
-| saga-log | Bước và bù trừ của S4 | chưa làm |
+| payment-reservation-intents | Reservation ID, nguồn quyết định, hash khóa idempotency, trạng thái, Order ID và thời gian; PostgreSQL giữ duy nhất intent chưa CANCELLED trên mỗi mốc | không |
 
 Quyền theo bản ghi: `isRecordVisible("payments", "transfer", …)`, tức `payments:transfer` phạm vi
 `org` theo `organizationId`. `members` được lưu nhưng chưa mở quyền đọc cho ai (chưa có quyền đọc
@@ -83,8 +90,9 @@ Chi tiết ở `service/openapi.yaml`. Mỗi endpoint có ít nhất một lỗi
 
 | Phương thức, đường dẫn | Quyền | Lỗi nghiệp vụ | Trạng thái |
 | --- | --- | --- | --- |
-| `POST /payment-orders` (`Idempotency-Key`) | `payments:transfer`, bên mua | 409 `MILESTONE_NOT_ELIGIBLE`, `DECISION_NOT_PAYABLE`, `ORDER_EXISTS`, `IDEMPOTENCY_IN_PROGRESS`; 422 `IDEMPOTENCY_KEY_REUSED`; 403; 404 `RECORD_NOT_FOUND` (gửi lại khoá của lệnh không còn được đọc); 502 `UPSTREAM_ERROR`; 503 `UPSTREAM_UNAVAILABLE` | đã nối đọc; runtime luôn chặn ghi mới, kể cả eligible=true |
+| `POST /payment-orders` (`Idempotency-Key`) | `payments:transfer`, bên mua | 409 `MILESTONE_NOT_ELIGIBLE`, `DECISION_NOT_PAYABLE`, `ORDER_EXISTS`, `RESERVATION_IN_PROGRESS`; 422 `IDEMPOTENCY_KEY_REUSED`; 403; 502/503/504 upstream | S4 saga; đã kiểm HTTP stand-in |
 | `GET /payment-orders?status=&milestoneId=&page=&limit=`, `GET /payment-orders/{id}` | `payments:transfer`, bên mua | 404 `RECORD_NOT_FOUND`; 403 | làm |
+| `POST /payment-orders/{id}/reconcile` | `payments:transfer`, bên mua | 404 `RECORD_NOT_FOUND`; 409 `RESERVATION_STATE_CONFLICT`; 502/503/504 upstream | Xác nhận lại reservation của Order đã commit; không tạo Order/event mới |
 | `POST /payment-orders/{id}/approval` | phê duyệt tài chính | 409 `ALREADY_APPROVED`; 403 | chưa làm |
 | `POST /payment-orders/{id}/retry` | phê duyệt tài chính | 409 `ALREADY_SETTLED` | chưa làm |
 | `POST /bank-callbacks` | ngân hàng (chữ ký HMAC) | 401 | chưa làm |
@@ -285,6 +293,26 @@ Kết quả runtime và các giới hạn stack local nằm ở docs/bao-cao/TV5
 - Không có evaluationId thì giữ nguyên GET `/decisions/{milestoneId}` cho read-only preflight.
   ServiceClient tiếp tục chuyển tiếp Bearer token và request ID; quyền/phạm vi tổ chức được Decision
   kiểm tra từ token. Reader trace chưa được thêm vì không cần để đọc Evaluation này.
-- Luồng `readSnapshot` chưa được wire với evaluationId từ Execution; không đổi PaymentOrder schema,
-  không mở tạo lệnh, không gọi POST upstream và không triển khai S3/S4. Test mới dùng HTTP stand-in,
-  không phải runtime E2E.
+- Tại Phase 2.10, `readSnapshot` chưa được wire với evaluationId từ Execution; chưa mở tạo lệnh
+  hoặc S4. Test dùng HTTP stand-in, không phải runtime E2E.
+
+## Phase 2.14 — Payment S4 Reservation Saga
+
+- Payment lấy buyer, số tiền và decision từ Execution/Decision; request body chỉ chứa
+  `milestoneId`. Chỉ RELEASE/PENALTY tạo Order. Evaluation ID, decisionSha256, payableVnd và
+  factsSha256 được đối chiếu trước reservation và đọc lại đúng ID sau reservation.
+- `EXECUTION_URL` phải là origin HTTP(S) hợp lệ; `EXECUTION_PAYMENT_KEY` dài tối thiểu 32 byte;
+  `EXECUTION_RESERVATION_TIMEOUT_MS` mặc định 3000 ms. Reserve gửi token người dùng cùng
+  `X-Payment-Key`; GET/confirmation/cancellation dùng khóa nội bộ. ServiceClient chuyển tiếp
+  `x-request-id`. Không retry PUT tự động.
+- Ghi intent `RESERVING` trước PUT. Sau reserve là `RESERVED`; ghi Order, audit và outbox trong
+  một transaction rồi chuyển `ORDER_COMMITTED`, `CONFIRMATION_PENDING`, `CONFIRMED`.
+  Lỗi transaction dẫn tới cancellation `PAYMENT_ORDER_CREATE_FAILED`; nếu cancellation lỗi,
+  intent ở `CANCELLATION_PENDING`. Confirmation lỗi sau commit giữ Order và
+  `CONFIRMATION_PENDING`; endpoint reconcile GET reservation rồi xác nhận lại cùng Order ID.
+- PostgreSQL có unique index một intent chưa CANCELLED trên mỗi milestone, cộng với unique index
+  Order cũ. Replay key lưu hash SHA-256; không lưu raw key. Trước khi retry reservation có kết quả
+  chưa rõ, Payment GET cùng reservation ID; nếu 404 mới PUT lại cùng ID và body.
+- Đã kiểm bằng HTTP stand-in cho Execution S4 và Decision. Chưa E2E với Execution deployment thật,
+  chưa tích hợp Bank Simulator hoặc `payment.settled`/`payment.failed`; frontend và
+  `MILESTONE_ID_VERIFIED` giữ nguyên.

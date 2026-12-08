@@ -3,6 +3,7 @@ import {
   Controller,
   Get,
   Headers,
+  HttpCode,
   Inject,
   Param,
   Post,
@@ -48,5 +49,12 @@ export class PaymentOrdersController {
   @RequirePermission(PAYMENT_PERMISSION)
   get(@Param("id") id: string, @CurrentUser() actor: Actor) {
     return this.orders.get(id, actor);
+  }
+
+  @Post(":id/reconcile")
+  @HttpCode(200)
+  @RequirePermission(PAYMENT_PERMISSION)
+  reconcile(@Param("id") id: string, @CurrentUser() actor: Actor) {
+    return this.orders.reconcile(id, actor);
   }
 }

@@ -23,6 +23,11 @@ export async function ensurePaymentStorage(
       `CREATE UNIQUE INDEX IF NOT EXISTS records_payment_milestone
          ON "${schema}".records ((doc->>'milestoneId')) WHERE collection = 'payments'`,
     );
+    await client.query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS records_payment_active_reservation
+         ON "${schema}".records ((doc->>'milestoneId'))
+         WHERE collection = 'payment-reservation-intents' AND doc->>'state' <> 'CANCELLED'`,
+    );
   } finally {
     await client.end();
   }

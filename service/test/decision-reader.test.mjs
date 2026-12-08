@@ -85,6 +85,7 @@ test("reads RELEASE with the user token and request id, using GET only", async (
     decision: "RELEASE",
     decisionSha256: decisionDigest(result()),
     payableVnd: "101",
+    factsSha256: "c".repeat(64),
   });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].method, "GET");
@@ -108,6 +109,7 @@ test("reads exactly the pinned evaluation ID with GET only", async (t) => {
     decision: "RELEASE",
     decisionSha256: decisionDigest(result()),
     payableVnd: "101",
+    factsSha256: "c".repeat(64),
   });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].method, "GET");
