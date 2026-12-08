@@ -11,6 +11,11 @@ cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
   minh chữ ký `x-signature` trên dữ liệu gốc trước khi chuẩn hóa.
 - Bổ sung báo cáo theo từng bước (`BALANCE CHECK`, `PAYOUT LOOKUP BY ID`, `PAYOUT LOOKUP BY REFERENCE`,
   `STATUS MAPPING`) trong `service/scripts/verify-payos-readonly.mjs` với thông báo lỗi đã sanitize.
+- Ghi nhận kết quả chủ dự án chạy `verify-payos-readonly.mjs` trên production (read-only,
+  `LIVE_PAYOUT_ENABLED=false`, không tạo payout mới): `BALANCE CHECK: PASS (18000 VND)`,
+  `PAYOUT LOOKUP BY ID: PASS`, `PAYOUT LOOKUP BY REFERENCE: PASS`, `STATUS MAPPING: PASS`,
+  `RESPONSE SIGNATURE: PASS`, `TRANSACTION STATE: SUCCEEDED`, `INTERNAL STATUS: SETTLED`,
+  `AMOUNT: 2000 VND`; đồng thời chạy thông toàn bộ test PostgreSQL và RabbitMQ trên hạ tầng cô lập.
 
 - Sửa `PayOSClient` kiểm tra chữ ký phản hồi qua HTTP header `x-signature` trên `data` (khớp
   `@payos/node`, thay vì đọc `json.signature`), bắt buộc có chữ ký hợp lệ cho các endpoint payout

@@ -531,6 +531,13 @@ và tenant isolation.
   - Phân tách rõ HTTP 200 `code: "607"`, HTTP 401/403/404, 429, 5xx / Cloudflare HTML và timeout.
   - Phát hiện trùng `referenceId`, giữ non-terminal khi trạng thái mâu thuẫn (`tx=SUCCEEDED` nhưng `approval!=COMPLETED`) hoặc `approvalState=COMPLETED` chưa có giao dịch, xử lý `RECEIVED`/`PROCESSING`/`ON_HOLD`/`CANCELLED`/`REVERSED`/`FAILED`.
 - **C. Kiểm chứng read-only qua Custom Adapter (`service/scripts/verify-payos-readonly.mjs`)**:
-  - Trạng thái: **NOT RUN** trong phiên agent (chưa có credentials thật trong biến môi trường). Chủ dự án chạy thủ công với `LIVE_PAYOUT_ENABLED=false` và biến môi trường local.
-- **D. Các điều kiện còn lại trước Live E2E đầy đủ**:
-  - Chạy `service/scripts/verify-payos-readonly.mjs` với credentials thật; nối `BeneficiaryDirectory` thật từ Contract/Identity; và gán/ràng buộc quyền sở hữu kênh chi (`funding-channel ownership`) cho từng tổ chức.
+  - Chủ dự án đã chạy thành công trên môi trường thật với `LIVE_PAYOUT_ENABLED=false` (không tạo payout mới):
+    `BALANCE CHECK: PASS (18000 VND)`, `PAYOUT LOOKUP BY ID: PASS`, `PAYOUT LOOKUP BY REFERENCE: PASS`,
+    `STATUS MAPPING: PASS`, `PAYOS ADAPTER CONNECTION: PASS`, `RESPONSE SIGNATURE: PASS`,
+    `TRANSACTION STATE: SUCCEEDED`, `INTERNAL STATUS: SETTLED`, `AMOUNT: 2000 VND`.
+- **D. Phân tách trạng thái & Các điều kiện còn lại trước Live E2E đầy đủ**:
+  - 1. Official SDK real payout: **PASS** (2,000 VND, `COMPLETED` / `SUCCEEDED`).
+  - 2. Custom client live read-only verification: **PASS** (18,000 VND balance, ID & reference lookup, `x-signature` header).
+  - 3. Internal status mapping: **PASS** (`SUCCEEDED` -> `SETTLED`).
+  - 4. Full Payment Service live payout E2E: **NOT RUN**.
+  - Các blocker còn lại: (1) tích hợp `BeneficiaryDirectory` thật từ Contract/Identity (hiện fail-closed); (2) ràng buộc quyền sở hữu kênh chi theo tổ chức (`organization funding-channel ownership`); (3) kiểm thử E2E qua API Gateway đầy đủ; (4) phân quyền/phê duyệt live payout đã xác thực.
