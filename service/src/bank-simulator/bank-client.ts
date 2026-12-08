@@ -15,6 +15,10 @@ export interface BankTransferRequest {
   idempotencyKey: string;
   orderId: string;
   amountVnd: string;
+  referenceId?: string;
+  description?: string;
+  toBin?: string;
+  toAccountNumber?: string;
 }
 
 export interface BankTransferResponse {
@@ -23,6 +27,11 @@ export interface BankTransferResponse {
   amountVnd: string;
   status: "PENDING" | TransferState;
   replayed?: boolean;
+  providerPayoutId?: string | null;
+  providerTransactionId?: string | null;
+  approvalState?: string | null;
+  transactionState?: string | null;
+  providerReference?: string | null;
 }
 
 function baseUrlFromEnv() {

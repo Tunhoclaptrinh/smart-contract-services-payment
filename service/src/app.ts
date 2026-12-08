@@ -28,6 +28,10 @@ import {
   AuthenticatedApproverRecipients,
   SettlementRecipients,
 } from "./bank-simulator/settlement-recipients";
+import {
+  BeneficiaryDirectory,
+  UnavailableBeneficiaryDirectory,
+} from "./payment-orders/beneficiary-snapshot";
 import { PaymentRecoveryWorker } from "./payment-orders/payment-recovery.worker";
 
 /** The service's module around one source of payable milestones (tests pass their own). */
@@ -35,6 +39,7 @@ export function paymentModule(
   source: PayableMilestoneSource,
   bank: BankClient | BankProvider = new BankClient(),
   recipients: SettlementRecipients = new AuthenticatedApproverRecipients(),
+  beneficiaries: BeneficiaryDirectory = new UnavailableBeneficiaryDirectory(),
 ): Type<unknown> {
   const bankProvider = resolveBankProvider(bank);
   @Module({
@@ -53,6 +58,7 @@ export function paymentModule(
       PaymentRecoveryWorker,
       { provide: BankProvider, useValue: bankProvider },
       { provide: SettlementRecipients, useValue: recipients },
+      { provide: BeneficiaryDirectory, useValue: beneficiaries },
       { provide: PayableMilestoneSource, useValue: source },
       // Order matters: the token sets req.user, then roles and permissions are checked.
       { provide: APP_GUARD, useClass: JwtAuthGuard },
@@ -67,9 +73,10 @@ export function startPaymentService(
   source: PayableMilestoneSource = new ReadOnlyPayableMilestoneSource(),
   bank: BankClient | BankProvider = new BankClient(),
   recipients: SettlementRecipients = new AuthenticatedApproverRecipients(),
+  beneficiaries: BeneficiaryDirectory = new UnavailableBeneficiaryDirectory(),
 ): Promise<INestApplication> {
   return bootstrapService({
-    module: paymentModule(source, bank, recipients),
+    module: paymentModule(source, bank, recipients, beneficiaries),
     name: "payment",
     port: 3007,
     beforeListen: () => ensurePaymentStorage(),

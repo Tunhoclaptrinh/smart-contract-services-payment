@@ -6,6 +6,8 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
+  ServiceUnavailableException,
 } from "@nestjs/common";
 import {
   BaseService,
@@ -15,17 +17,32 @@ import {
   Repository,
   type Actor,
 } from "@sc/nest-common";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  BeneficiaryDirectory,
+  buildBeneficiarySnapshot,
+  UnavailableBeneficiaryDirectory,
+  type BeneficiarySnapshot,
+} from "../payment-orders/beneficiary-snapshot";
 import {
   PAYMENT_RESERVATION_INTENTS,
   type ReservationIntent,
 } from "../payment-orders/reservation-intent";
 import {
+  isPayableDecision,
+  isStorableAmount,
   PAYMENT_ORDERS,
   type PaymentOrder,
 } from "../payment-orders/payment-order";
 import { type BankTransferResponse } from "./bank-client";
 import { BankProvider } from "./bank-provider";
+import {
+  assertLivePayoutEnabled,
+  assertNonDemoLivePayout,
+  assertTransactionLimit,
+  LIVE_PAYOUT_DAILY_USAGE,
+  reserveDailyPayoutLimitInTables,
+} from "./live-payout-guard";
 import {
   checkedRecipients,
   SettlementRecipients,
@@ -38,7 +55,15 @@ import {
 
 type BankResult = Pick<
   BankTransferResponse,
-  "transferId" | "orderId" | "amountVnd" | "status"
+  | "transferId"
+  | "orderId"
+  | "amountVnd"
+  | "status"
+  | "providerPayoutId"
+  | "providerTransactionId"
+  | "approvalState"
+  | "transactionState"
+  | "providerReference"
 >;
 export type TransferView = Omit<
   TransferIntent,
@@ -47,6 +72,8 @@ export type TransferView = Omit<
   | "recipientIds"
   | "recoveryLeaseOwner"
   | "recoveryLeaseUntil"
+  | "beneficiarySnapshot"
+  | "requestPayload"
 >;
 
 @Injectable()
@@ -57,6 +84,9 @@ export class BankTransfersService {
     @Inject(BankProvider) private readonly bank: BankProvider,
     @Inject(SettlementRecipients)
     private readonly recipients: SettlementRecipients,
+    @Optional()
+    @Inject(BeneficiaryDirectory)
+    private readonly beneficiaries: BeneficiaryDirectory = new UnavailableBeneficiaryDirectory(),
   ) {}
 
   private view(row: TransferIntent): TransferView {
@@ -66,6 +96,8 @@ export class BankTransfersService {
       recipientIds: _recipients,
       recoveryLeaseOwner: _lockOwner,
       recoveryLeaseUntil: _lockUntil,
+      beneficiarySnapshot: _beneficiary,
+      requestPayload: _payload,
       ...visible
     } = row;
     return visible;
@@ -110,6 +142,45 @@ export class BankTransfersService {
       await this.recipients.resolve(actor),
     );
     const now = new Date().toISOString();
+    let beneficiarySnapshot: BeneficiarySnapshot | undefined;
+    let referenceId: string | undefined;
+    let requestPayload: Record<string, unknown> | undefined;
+    let requestHash: string | undefined;
+    let dailyLimitVnd: bigint | undefined;
+
+    if (this.bank.name === "PAYOS") {
+      const limits = assertLivePayoutEnabled();
+      if (
+        !order.decision?.evaluationId ||
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(
+          order.decision.evaluationId,
+        ) ||
+        !/^[a-f0-9]{64}$/.test(order.decision.decisionSha256 ?? "") ||
+        !isPayableDecision(order.decision.decision) ||
+        !isStorableAmount(order.amountVnd)
+      ) {
+        throw new ConflictException("INVALID_PINNED_DECISION");
+      }
+      beneficiarySnapshot = buildBeneficiarySnapshot(
+        order,
+        await this.beneficiaries.resolveForOrder(order),
+      );
+      assertNonDemoLivePayout(actor, order, beneficiarySnapshot);
+      assertTransactionLimit(order.amountVnd, limits);
+      dailyLimitVnd = limits.dailyLimitVnd;
+      referenceId = `scw_${order.id.replaceAll("-", "")}`;
+      requestPayload = {
+        referenceId,
+        amount: Number(order.amountVnd),
+        description: `SCW ${order.milestoneId}`.slice(0, 50),
+        toBin: beneficiarySnapshot.bankBin,
+        toAccountNumber: beneficiarySnapshot.bankAccountNumber,
+      };
+      requestHash = createHash("sha256")
+        .update(JSON.stringify(requestPayload))
+        .digest("hex");
+    }
+
     const fresh: TransferIntent = {
       id: randomUUID(),
       version: 1,
@@ -121,6 +192,15 @@ export class BankTransfersService {
       idempotencyKey: `payment:${order.id}`,
       amountVnd: order.amountVnd,
       provider: this.bank.name,
+      ...(beneficiarySnapshot
+        ? {
+            providerChannelId: process.env.PAYOS_CLIENT_ID?.trim() ?? null,
+            referenceId,
+            beneficiarySnapshot,
+            requestHash,
+            requestPayload,
+          }
+        : {}),
       status: "PENDING",
       attempts: 0,
       reference: null,
@@ -128,9 +208,13 @@ export class BankTransfersService {
       history: [],
       recipientIds,
     };
+    const collections =
+      dailyLimitVnd !== undefined
+        ? [BANK_TRANSFER_INTENTS, LIVE_PAYOUT_DAILY_USAGE]
+        : [BANK_TRANSFER_INTENTS];
     try {
       await this.repo.transact(
-        [BANK_TRANSFER_INTENTS],
+        collections,
         (tables) => {
           if (
             (tables[BANK_TRANSFER_INTENTS] as TransferIntent[]).some(
@@ -138,6 +222,15 @@ export class BankTransfersService {
             )
           )
             throw new ConflictException("TRANSFER_EXISTS");
+          if (dailyLimitVnd !== undefined) {
+            reserveDailyPayoutLimitInTables(
+              tables,
+              order.organizationId,
+              order.amountVnd,
+              dailyLimitVnd,
+              now,
+            );
+          }
           tables[BANK_TRANSFER_INTENTS].push(fresh);
         },
         [
@@ -190,12 +283,24 @@ export class BankTransfersService {
       return this.view(row);
     let remote: BankResult;
     try {
-      remote = await this.bank.byIdempotencyKey(row.idempotencyKey);
+      remote = await this.bank.byIdempotencyKey(row.idempotencyKey, {
+        providerPayoutId: row.providerPayoutId,
+        referenceId: row.referenceId ?? row.idempotencyKey,
+        orderId: order.id,
+        amountVnd: row.amountVnd,
+        toBin: row.beneficiarySnapshot?.bankBin,
+        toAccountNumber: row.beneficiarySnapshot?.bankAccountNumber,
+      });
     } catch (error) {
       if (!(error instanceof HttpException) || error.getStatus() !== 404)
         throw error;
       if (row.inFlightUntil && row.inFlightUntil > Date.now())
         return this.view(row);
+      if (this.bank.name === "PAYOS" && row.attempts > 0) {
+        throw new ServiceUnavailableException(
+          "PAYOS_LOOKUP_NOT_FOUND_AMBIGUOUS",
+        );
+      }
       return this.dispatch(row, order, actor);
     }
     return this.record(row, order, actor, remote);
@@ -254,6 +359,17 @@ export class BankTransfersService {
         idempotencyKey: claimed.idempotencyKey,
         orderId: claimed.orderId,
         amountVnd: claimed.amountVnd,
+        ...(claimed.referenceId ? { referenceId: claimed.referenceId } : {}),
+        ...(claimed.requestPayload &&
+        typeof claimed.requestPayload.description === "string"
+          ? { description: claimed.requestPayload.description }
+          : {}),
+        ...(claimed.beneficiarySnapshot
+          ? {
+              toBin: claimed.beneficiarySnapshot.bankBin,
+              toAccountNumber: claimed.beneficiarySnapshot.bankAccountNumber,
+            }
+          : {}),
       });
       return this.record(claimed, order, actor, response);
     } catch (error) {
@@ -326,7 +442,17 @@ export class BankTransfersService {
           row.recipientIds = recipientIds;
         row.status = status;
         row.transferId = remote.transferId;
-        row.reference = remote.transferId;
+        row.reference = remote.providerReference ?? remote.transferId;
+        if (remote.providerPayoutId !== undefined)
+          row.providerPayoutId = remote.providerPayoutId;
+        if (remote.providerTransactionId !== undefined)
+          row.providerTransactionId = remote.providerTransactionId;
+        if (remote.approvalState !== undefined)
+          row.approvalState = remote.approvalState;
+        if (remote.transactionState !== undefined)
+          row.transactionState = remote.transactionState;
+        if (remote.providerReference !== undefined)
+          row.providerReference = remote.providerReference;
         row.error = status === "FAILED" ? "BANK_FAILED" : null;
         row.inFlightUntil = undefined;
         if (terminal) {

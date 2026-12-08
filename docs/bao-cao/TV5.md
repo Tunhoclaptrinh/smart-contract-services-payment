@@ -497,3 +497,26 @@ nhận `SETTLED` nhưng chết trước khi lưu DB; RabbitMQ mất kết nối;
 concurrent reconciliation; concurrent bank transfer; worker chết khi đang giữ lock (stale lock
 recovery); PostgreSQL rollback; replay terminal event; notification deduplication qua `AuditService`;
 và tenant isolation.
+
+## Phase 2.18 — Real Bank Provider Integration (payOS Payout API v1)
+
+### Cấu hình, Credentials & An toàn Live Payout
+- Mặc định: `BANK_PROVIDER=SIMULATOR`, `LIVE_PAYOUT_ENABLED=false`.
+- Biến môi trường payOS (placeholder trong `service/.env.example`, không lưu secret trong Git):
+  `PAYOS_CLIENT_ID`, `PAYOS_API_KEY`, `PAYOS_CHECKSUM_KEY`, `PAYOS_TIMEOUT_MS`,
+  `LIVE_PAYOUT_MAX_AMOUNT_VND`, `LIVE_PAYOUT_DAILY_LIMIT_VND`.
+- Điều kiện bắt buộc để chi thật: `LIVE_PAYOUT_ENABLED=true`, `BANK_PROVIDER=PAYOS`, đủ credentials,
+  `FINANCE_APPROVER` có `payments:transfer`, S4 reservation `CONFIRMED`, pinned Decision hợp lệ,
+  `BeneficiarySnapshot` `VERIFIED` khác tổ chức bên mua, không dùng `DEMO_LOGIN=true` hay dữ liệu
+  demo/mock, đạt hạn mức từng lệnh và hạn mức ngày atomic (`live-payout-daily-usage`).
+
+### Ánh xạ trạng thái & Recovery payOS
+- Chỉ `SETTLED` khi `transactions[].state === "SUCCEEDED"` và khớp `referenceId`, `amount`, `toBin`,
+  `toAccountNumber`. `approvalState` hoàn tất nhưng chưa có giao dịch `SUCCEEDED` vẫn giữ `PROCESSING`.
+- Recovery ưu tiên `GET /v1/payouts/{id}` theo `providerPayoutId`, sau đó `GET /v1/payouts?referenceId=...`.
+  Timeout / 429 / 5xx hoặc lookup rỗng sau khi đã gửi (`attempts > 0`) không tạo lệnh thay thế;
+  hết số lần thử sẽ chuyển `MANUAL_RECONCILIATION_REQUIRED`.
+- Giới hạn hiện tại: chưa nối nguồn `BeneficiaryDirectory` thật từ Contract/Identity và chưa chạy
+  kiểm thử với môi trường payOS thật. Quy trình kiểm thử live có kiểm soát sau này: cấp credentials
+  qua secret manager, nối `BeneficiaryDirectory` thật, đặt `LIVE_PAYOUT_MAX_AMOUNT_VND` nhỏ, bật
+  `LIVE_PAYOUT_ENABLED=true` và `BANK_PROVIDER=PAYOS` trên môi trường staging riêng với một lệnh thử.
