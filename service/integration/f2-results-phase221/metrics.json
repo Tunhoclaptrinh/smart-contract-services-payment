@@ -1,9 +1,9 @@
 {
   "phase": "2.21",
-  "runId": "f2-phase221-1796756333517",
-  "generatedAt": "2026-12-08T18:58:53.517Z",
-  "startedAt": "2026-12-08T18:54:53.572Z",
-  "commitSha": "9be0eae20df3a74a2615cf80fe3e78d107c06cbb",
+  "runId": "f2-phase221-1796756988041",
+  "generatedAt": "2026-12-08T19:09:48.041Z",
+  "startedAt": "2026-12-08T19:05:45.974Z",
+  "commitSha": "7e8a0dba15553b1d2a5245914efbdbba8069a8f2",
   "seedPrefix": "tv5-f2-phase221",
   "runtime": {
     "node": "v24.22.3",
@@ -13,7 +13,27 @@
     "livePayoutEnabled": false,
     "database": "PostgreSQL 17.6 (isolated container 127.0.0.1:55432)",
     "messageBroker": "RabbitMQ 3.13 (isolated container 127.0.0.1:55672)",
-    "upstreamBoundary": "Local HTTP stand-in for Execution S4 & Decision Evaluation"
+    "upstreamBoundary": "Local HTTP stand-in for Execution S4 & Decision Evaluation (Full Gateway E2E not executed)"
+  },
+  "errorClassification": {
+    "bankBusinessFailures": {
+      "f21Baseline": 0,
+      "f22Failure30": 84,
+      "f23Combined": 5,
+      "f25BusinessProbe": 6
+    },
+    "transportFailures": {
+      "f24Injected503": 2,
+      "f25Injected503Logical": 5,
+      "f25Injected503UpstreamAttempts": 15
+    },
+    "timeouts": { "f23SlowOnly": 10, "f23Combined": 20, "f28CrashSetup": 1 },
+    "circuitBreakerRejections": {
+      "f25WhileOpen": 3,
+      "upstreamRequestsWhileOpen": 0,
+      "halfOpenProbeRequests": 1
+    },
+    "bulkheadRejections": { "f26TotalRejected": 65 }
   },
   "experiments": {
     "f21Baseline": {
@@ -26,16 +46,16 @@
       "failedTransfers": 0,
       "duplicateSettlements": 0,
       "outboxEvents": 200,
-      "elapsedMs": 32221.73,
-      "throughputReqPerSec": 3.1,
+      "elapsedMs": 32179.07,
+      "throughputReqPerSec": 3.11,
       "latency": {
         "count": 100,
-        "meanMs": 322.12,
-        "minMs": 41.16,
-        "p50Ms": 348.81,
-        "p95Ms": 389.36,
-        "p99Ms": 397.86,
-        "maxMs": 411.82
+        "meanMs": 321.7,
+        "minMs": 34.72,
+        "p50Ms": 342.77,
+        "p95Ms": 390.22,
+        "p99Ms": 402.31,
+        "maxMs": 408.93
       }
     },
     "f22Failure30": {
@@ -63,12 +83,12 @@
           "outboxTotalEvents": 200,
           "latency": {
             "count": 100,
-            "meanMs": 320.95,
-            "minMs": 28.89,
-            "p50Ms": 344.53,
-            "p95Ms": 386.89,
-            "p99Ms": 398.72,
-            "maxMs": 406.42
+            "meanMs": 322.48,
+            "minMs": 29.56,
+            "p50Ms": 338.86,
+            "p95Ms": 391.32,
+            "p99Ms": 468.16,
+            "maxMs": 555.3
           }
         },
         {
@@ -86,12 +106,12 @@
           "outboxTotalEvents": 200,
           "latency": {
             "count": 100,
-            "meanMs": 318.97,
-            "minMs": 27.74,
-            "p50Ms": 348.42,
-            "p95Ms": 386.71,
-            "p99Ms": 398.24,
-            "maxMs": 469.62
+            "meanMs": 325.62,
+            "minMs": 28.59,
+            "p50Ms": 342.63,
+            "p95Ms": 390.59,
+            "p99Ms": 489.88,
+            "maxMs": 692.11
           }
         },
         {
@@ -109,12 +129,12 @@
           "outboxTotalEvents": 200,
           "latency": {
             "count": 100,
-            "meanMs": 319.64,
-            "minMs": 30.8,
-            "p50Ms": 341.78,
-            "p95Ms": 391.37,
-            "p99Ms": 416.43,
-            "maxMs": 560.44
+            "meanMs": 322.15,
+            "minMs": 27.83,
+            "p50Ms": 343.25,
+            "p95Ms": 397.11,
+            "p99Ms": 437.1,
+            "maxMs": 610.37
           }
         }
       ]
@@ -133,21 +153,21 @@
         "duplicateSettlements": 0,
         "initialCallLatency": {
           "count": 10,
-          "meanMs": 3396.5,
-          "minMs": 3172.35,
-          "p50Ms": 3212.28,
-          "p95Ms": 3611.85,
-          "p99Ms": 3611.85,
-          "maxMs": 3611.85
+          "meanMs": 3381.6,
+          "minMs": 3137.38,
+          "p50Ms": 3182.68,
+          "p95Ms": 3614.68,
+          "p99Ms": 3614.68,
+          "maxMs": 3614.68
         },
         "reconciliationDuration": {
           "count": 10,
-          "meanMs": 2481.76,
-          "minMs": 512.15,
-          "p50Ms": 545.92,
-          "p95Ms": 10254.11,
-          "p99Ms": 10254.11,
-          "maxMs": 10254.11
+          "meanMs": 2477.75,
+          "minMs": 516.67,
+          "p50Ms": 534.1,
+          "p95Ms": 10277.82,
+          "p99Ms": 10277.82,
+          "maxMs": 10277.82
         }
       },
       "mandatoryCombined": {
@@ -164,15 +184,15 @@
         "uniqueBankTransfers": 20,
         "duplicatePayments": 0,
         "duplicateSettlements": 0,
-        "recoveryElapsedMs": 2473.99,
+        "recoveryElapsedMs": 2841.44,
         "initialCallLatency": {
           "count": 20,
-          "meanMs": 3747.3,
-          "minMs": 3103.5,
-          "p50Ms": 3926.17,
-          "p95Ms": 4263.6,
-          "p99Ms": 4289.98,
-          "maxMs": 4289.98
+          "meanMs": 3701.26,
+          "minMs": 3114.81,
+          "p50Ms": 3804.92,
+          "p95Ms": 4212.29,
+          "p99Ms": 4236.67,
+          "maxMs": 4236.67
         }
       }
     },
@@ -184,8 +204,8 @@
       "stableIdempotencyKeyAndProvider": true,
       "totalPostAttempts": 3,
       "totalLookupGets": 2,
-      "subcaseAElapsedMs": 67.06,
-      "subcaseBElapsedMs": 81.81,
+      "subcaseAElapsedMs": 62.19,
+      "subcaseBElapsedMs": 38.06,
       "recoveryRate": 1
     },
     "f25CircuitBreaker": {
@@ -198,9 +218,10 @@
       "requestsBeforeOpening": 5,
       "requestsRejectedWhileOpen": 3,
       "upstreamRequestsDuringTrip": 15,
-      "upstreamRequestsWhileOpen": 1,
-      "actualOpenDurationMs": 10017.15,
-      "recoveryDurationMs": 3.56
+      "upstreamRequestsWhileOpen": 0,
+      "halfOpenProbeRequests": 1,
+      "actualOpenDurationMs": 10024.06,
+      "recoveryDurationMs": 5.17
     },
     "f26Bulkhead": {
       "scenario": "F2.6_BULKHEAD",
@@ -214,12 +235,12 @@
           "maxConcurrentUpstreamObserved": 1,
           "latency": {
             "count": 1,
-            "meanMs": 354.97,
-            "minMs": 354.97,
-            "p50Ms": 354.97,
-            "p95Ms": 354.97,
-            "p99Ms": 354.97,
-            "maxMs": 354.97
+            "meanMs": 355.14,
+            "minMs": 355.14,
+            "p50Ms": 355.14,
+            "p95Ms": 355.14,
+            "p99Ms": 355.14,
+            "maxMs": 355.14
           }
         },
         {
@@ -230,12 +251,12 @@
           "maxConcurrentUpstreamObserved": 5,
           "latency": {
             "count": 5,
-            "meanMs": 357.3,
-            "minMs": 357.15,
-            "p50Ms": 357.16,
-            "p95Ms": 357.76,
-            "p99Ms": 357.76,
-            "maxMs": 357.76
+            "meanMs": 357.03,
+            "minMs": 356.98,
+            "p50Ms": 357.01,
+            "p95Ms": 357.13,
+            "p99Ms": 357.13,
+            "maxMs": 357.13
           }
         },
         {
@@ -246,12 +267,12 @@
           "maxConcurrentUpstreamObserved": 5,
           "latency": {
             "count": 10,
-            "meanMs": 178.44,
+            "meanMs": 178.71,
             "minMs": 0.36,
-            "p50Ms": 0.44,
-            "p95Ms": 356.85,
-            "p99Ms": 356.85,
-            "maxMs": 356.85
+            "p50Ms": 0.47,
+            "p95Ms": 357.32,
+            "p99Ms": 357.32,
+            "maxMs": 357.32
           }
         },
         {
@@ -262,12 +283,12 @@
           "maxConcurrentUpstreamObserved": 5,
           "latency": {
             "count": 20,
-            "meanMs": 89.39,
-            "minMs": 0.3,
-            "p50Ms": 0.5,
-            "p95Ms": 356.31,
-            "p99Ms": 356.36,
-            "maxMs": 356.36
+            "meanMs": 89.34,
+            "minMs": 0.38,
+            "p50Ms": 0.47,
+            "p95Ms": 355.99,
+            "p99Ms": 356.33,
+            "maxMs": 356.33
           }
         },
         {
@@ -279,11 +300,11 @@
           "latency": {
             "count": 50,
             "meanMs": 36.01,
-            "minMs": 0.3,
-            "p50Ms": 0.63,
-            "p95Ms": 354.75,
-            "p99Ms": 354.89,
-            "maxMs": 354.89
+            "minMs": 0.28,
+            "p50Ms": 0.67,
+            "p95Ms": 354.37,
+            "p99Ms": 354.57,
+            "maxMs": 354.57
           }
         }
       ]
@@ -330,7 +351,7 @@
       "finalTransferStatus": "SETTLED",
       "uniqueTransferIntents": 1,
       "settledOutboxEvents": 1,
-      "recoveryTimeMs": 483.21
+      "recoveryTimeMs": 520.02
     },
     "f29RabbitOutbox": {
       "scenario": "F2.9_RABBITMQ_OUTBOX",
@@ -339,7 +360,7 @@
       "unpublishedOutboxAfterRecovery": 0,
       "brokerDeliveriesObserved": 2,
       "uniqueLogicalNotifications": 1,
-      "stableEventId": "c3258ee0-4c72-4448-8699-9061885e9679"
+      "stableEventId": "18b3898d-7f5b-4346-8cba-b6c97d82e2d8"
     }
   }
 }

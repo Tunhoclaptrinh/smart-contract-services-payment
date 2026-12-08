@@ -1127,7 +1127,8 @@ async function runF25CircuitBreaker() {
       }
     }
     assert.equal(rejectedWhileOpen, 3);
-    assert.equal(serverAttempts, attemptsAtOpen);
+    const upstreamRequestsWhileOpen = serverAttempts - attemptsAtOpen;
+    assert.equal(upstreamRequestsWhileOpen, 0);
 
     while (client.circuitState === "open") await delay(25);
     assert.equal(client.circuitState, "half-open");
@@ -1136,8 +1137,10 @@ async function runF25CircuitBreaker() {
     );
 
     const recoveryStart = performance.now();
+    const attemptsBeforeHalfOpenProbe = serverAttempts;
     mode = "ok";
     const okRes = await client.byIdempotencyKey("probe-ok");
+    const halfOpenProbeRequests = serverAttempts - attemptsBeforeHalfOpenProbe;
     assert.equal(okRes.status, "SETTLED");
     assert.equal(client.circuitState, "closed");
     const recoveryDurationMs = Number(
@@ -1154,7 +1157,8 @@ async function runF25CircuitBreaker() {
       requestsBeforeOpening,
       requestsRejectedWhileOpen: rejectedWhileOpen,
       upstreamRequestsDuringTrip: upstreamCallsDuringTrip,
-      upstreamRequestsWhileOpen: serverAttempts - attemptsAtOpen,
+      upstreamRequestsWhileOpen,
+      halfOpenProbeRequests,
       actualOpenDurationMs,
       recoveryDurationMs,
     };
@@ -1619,7 +1623,33 @@ async function run() {
         database: "PostgreSQL 17.6 (isolated container 127.0.0.1:55432)",
         messageBroker: "RabbitMQ 3.13 (isolated container 127.0.0.1:55672)",
         upstreamBoundary:
-          "Local HTTP stand-in for Execution S4 & Decision Evaluation",
+          "Local HTTP stand-in for Execution S4 & Decision Evaluation (Full Gateway E2E not executed)",
+      },
+      errorClassification: {
+        bankBusinessFailures: {
+          f21Baseline: f21.failedTransfers,
+          f22Failure30: f22.aggregateFailures,
+          f23Combined: f23.mandatoryCombined.finalFailed,
+          f25BusinessProbe: 6,
+        },
+        transportFailures: {
+          f24Injected503: 2,
+          f25Injected503Logical: f25.requestsBeforeOpening,
+          f25Injected503UpstreamAttempts: f25.upstreamRequestsDuringTrip,
+        },
+        timeouts: {
+          f23SlowOnly: f23.slowOnly.clientTimeouts,
+          f23Combined: f23.mandatoryCombined.clientTimeouts,
+          f28CrashSetup: 1,
+        },
+        circuitBreakerRejections: {
+          f25WhileOpen: f25.requestsRejectedWhileOpen,
+          upstreamRequestsWhileOpen: f25.upstreamRequestsWhileOpen,
+          halfOpenProbeRequests: f25.halfOpenProbeRequests,
+        },
+        bulkheadRejections: {
+          f26TotalRejected: f26.levels.reduce((acc, l) => acc + l.rejected, 0),
+        },
       },
       experiments: {
         f21Baseline: f21,
@@ -1694,9 +1724,11 @@ async function run() {
         experiment: "F2.5",
         scenario: "Circuit Breaker (5 err, 10s open)",
         sampleSize:
-          f25.requestsBeforeOpening + f25.requestsRejectedWhileOpen + 1,
-        successes: 1,
-        failures: f25.upstreamRequestsDuringTrip,
+          f25.requestsBeforeOpening +
+          f25.requestsRejectedWhileOpen +
+          f25.halfOpenProbeRequests,
+        successes: f25.halfOpenProbeRequests,
+        failures: f25.requestsBeforeOpening,
         duplicateSettlements: 0,
         meanLatencyMs: f25.actualOpenDurationMs,
         p95LatencyMs: f25.recoveryDurationMs,
@@ -1762,6 +1794,14 @@ async function run() {
         (r) =>
           `| ${r.experiment} | ${r.scenario} | ${r.sampleSize} | ${r.successes} | ${r.failures} | ${r.duplicateSettlements} | ${r.meanLatencyMs} | ${r.status} |`,
       ),
+      "",
+      "## Error & Rejection Classification",
+      "",
+      `- Bank business failures (FAILED): F2.1=${f21.failedTransfers}, F2.2=${f22.aggregateFailures}/300, F2.3b=${f23.mandatoryCombined.finalFailed}/20, F2.5 business probe=6`,
+      `- Transport failures (503): F2.4=2, F2.5=${f25.requestsBeforeOpening} logical (${f25.upstreamRequestsDuringTrip} upstream attempts)`,
+      `- Client timeouts (504): F2.3a=${f23.slowOnly.clientTimeouts}, F2.3b=${f23.mandatoryCombined.clientTimeouts}, F2.8=1`,
+      `- Circuit breaker rejections (UPSTREAM_CIRCUIT_OPEN): F2.5=${f25.requestsRejectedWhileOpen} (upstreamRequestsWhileOpen=${f25.upstreamRequestsWhileOpen}, halfOpenProbeRequests=${f25.halfOpenProbeRequests})`,
+      `- Bulkhead rejections (UPSTREAM_BUSY): F2.6=${f26.levels.reduce((acc, l) => acc + l.rejected, 0)}`,
       "",
     ].join("\n");
 

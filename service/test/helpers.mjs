@@ -143,5 +143,11 @@ export async function serve(source, bank, recipients, beneficiaries) {
       body: { milestoneId },
       ...options,
     });
-  return { app, base, call, create, close: () => app.close() };
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await app.close();
+  };
+  return { app, base, call, create, close };
 }
