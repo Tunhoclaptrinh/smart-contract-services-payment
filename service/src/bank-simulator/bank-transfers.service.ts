@@ -24,7 +24,8 @@ import {
   PAYMENT_ORDERS,
   type PaymentOrder,
 } from "../payment-orders/payment-order";
-import { BankClient, type BankTransferResponse } from "./bank-client";
+import { type BankTransferResponse } from "./bank-client";
+import { BankProvider } from "./bank-provider";
 import {
   checkedRecipients,
   SettlementRecipients,
@@ -41,7 +42,11 @@ type BankResult = Pick<
 >;
 export type TransferView = Omit<
   TransferIntent,
-  "idempotencyKey" | "inFlightUntil" | "recipientIds"
+  | "idempotencyKey"
+  | "inFlightUntil"
+  | "recipientIds"
+  | "recoveryLeaseOwner"
+  | "recoveryLeaseUntil"
 >;
 
 @Injectable()
@@ -49,7 +54,7 @@ export class BankTransfersService {
   constructor(
     @Inject(Repository) private readonly repo: Repository,
     @Inject(BaseService) private readonly base: BaseService,
-    @Inject(BankClient) private readonly bank: BankClient,
+    @Inject(BankProvider) private readonly bank: BankProvider,
     @Inject(SettlementRecipients)
     private readonly recipients: SettlementRecipients,
   ) {}
@@ -59,9 +64,18 @@ export class BankTransfersService {
       idempotencyKey: _key,
       inFlightUntil: _lease,
       recipientIds: _recipients,
+      recoveryLeaseOwner: _lockOwner,
+      recoveryLeaseUntil: _lockUntil,
       ...visible
     } = row;
     return visible;
+  }
+
+  private assertProvider(intent: TransferIntent) {
+    const intentProvider = intent.provider ?? "SIMULATOR";
+    if (intentProvider !== this.bank.name) {
+      throw new ConflictException("BANK_PROVIDER_MISMATCH");
+    }
   }
 
   private async order(id: string, actor: Actor): Promise<PaymentOrder> {
@@ -106,6 +120,7 @@ export class BankTransfersService {
       transferId: null,
       idempotencyKey: `payment:${order.id}`,
       amountVnd: order.amountVnd,
+      provider: this.bank.name,
       status: "PENDING",
       attempts: 0,
       reference: null,
@@ -161,6 +176,16 @@ export class BankTransfersService {
     const order = await this.order(orderId, actor);
     const row = await this.transfer(orderId);
     if (!row) throw new NotFoundException("TRANSFER_NOT_FOUND");
+    return this.reconcileIntent(row, order, actor);
+  }
+
+  /** Reconcile an existing transfer intent by looking up the provider before any retry. */
+  async reconcileIntent(
+    row: TransferIntent,
+    order: PaymentOrder,
+    actor: Actor,
+  ): Promise<TransferView> {
+    this.assertProvider(row);
     if (row.status === "SETTLED" || row.status === "FAILED")
       return this.view(row);
     let remote: BankResult;
@@ -222,6 +247,7 @@ export class BankTransfersService {
     order: PaymentOrder,
     actor: Actor,
   ): Promise<TransferView> {
+    this.assertProvider(intent);
     const claimed = await this.claim(intent.id, actor);
     try {
       const response = await this.bank.transfer({
@@ -303,6 +329,14 @@ export class BankTransfersService {
         row.reference = remote.transferId;
         row.error = status === "FAILED" ? "BANK_FAILED" : null;
         row.inFlightUntil = undefined;
+        if (terminal) {
+          row.recoveryStatus = "RECOVERED";
+          row.manualReconciliationRequired = false;
+          row.nextRetryAt = null;
+          row.lastRecoveryError = null;
+          row.recoveryLeaseOwner = null;
+          row.recoveryLeaseUntil = null;
+        }
         if (
           row.history.length &&
           row.history[row.history.length - 1].outcome === "SENDING"

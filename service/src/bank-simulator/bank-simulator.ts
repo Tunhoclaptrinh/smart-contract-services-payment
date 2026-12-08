@@ -6,8 +6,16 @@ import {
 } from "node:http";
 import { randomUUID } from "node:crypto";
 import { isStorableAmount } from "../payment-orders/payment-order";
+import {
+  MemoryBankSimulatorRepository,
+  hashTransferRequest,
+  type BankSimulatorRepository,
+  type BankTransferRecord,
+  type BankTransferStats,
+  type TransferState,
+} from "./bank-simulator-repository";
 
-export type TransferState = "PROCESSING" | "SETTLED" | "FAILED";
+export type { TransferState };
 export interface BankSimulatorConfig {
   port: number;
   delayMs: number;
@@ -19,6 +27,7 @@ export interface BankTransfer {
   orderId: string;
   amountVnd: string;
   status: TransferState;
+  bankReference?: string;
   createdAt: string;
   completedAt: string | null;
   replayed?: boolean;
@@ -34,17 +43,6 @@ export interface BankSimulatorMetrics {
   bankFailures: number;
   pendingTransfers: number;
   clientDisconnects: number;
-}
-
-interface TransferEntry {
-  transferId: string;
-  orderId: string;
-  amountVnd: string;
-  status: TransferState;
-  finalStatus: Exclude<TransferState, "PROCESSING">;
-  createdAt: string;
-  completedAt: string | null;
-  finalizationCount: number;
 }
 
 class RequestProblem extends Error {
@@ -153,39 +151,108 @@ function problem(response: ServerResponse, status: number, code: string) {
   });
 }
 
-export function createBankSimulator(config: BankSimulatorConfig): {
+export function createBankSimulator(
+  config: BankSimulatorConfig,
+  repository: BankSimulatorRepository = new MemoryBankSimulatorRepository(),
+): {
   server: Server;
   snapshot: () => BankSimulatorMetrics;
+  snapshotAsync: () => Promise<BankSimulatorMetrics>;
+  init: () => Promise<void>;
+  close: () => Promise<void>;
 } {
-  const transfers = new Map<string, TransferEntry>();
   const random = seededRandom(config.seed);
+  const timers = new Set<NodeJS.Timeout>();
   let transferAttempts = 0;
   let reconciliationRequests = 0;
   let duplicateAttempts = 0;
   let duplicateSettlements = 0;
   let clientDisconnects = 0;
+  let lastStats: BankTransferStats = {
+    uniqueTransfers: 0,
+    bankSuccesses: 0,
+    bankFailures: 0,
+    pendingTransfers: 0,
+  };
+
+  const formatMetrics = (stats: BankTransferStats): BankSimulatorMetrics => ({
+    totalRequests: transferAttempts + reconciliationRequests,
+    transferAttempts,
+    reconciliationRequests,
+    uniqueTransfers: stats.uniqueTransfers,
+    duplicateAttempts,
+    duplicateSettlements,
+    bankSuccesses: stats.bankSuccesses,
+    bankFailures: stats.bankFailures,
+    pendingTransfers: stats.pendingTransfers,
+    clientDisconnects,
+  });
 
   const snapshot = (): BankSimulatorMetrics => {
-    let bankSuccesses = 0;
-    let bankFailures = 0;
-    let pendingTransfers = 0;
-    for (const transfer of transfers.values()) {
-      if (transfer.status === "SETTLED") bankSuccesses++;
-      else if (transfer.status === "FAILED") bankFailures++;
-      else pendingTransfers++;
+    const stats =
+      repository instanceof MemoryBankSimulatorRepository
+        ? repository.countStatsSync()
+        : lastStats;
+    return formatMetrics(stats);
+  };
+
+  const snapshotAsync = async (): Promise<BankSimulatorMetrics> => {
+    lastStats = await repository.countStats();
+    return formatMetrics(lastStats);
+  };
+
+  const finalizeRecord = async (
+    transferId: string,
+  ): Promise<BankTransferRecord | null> => {
+    const result = await repository.finalize(
+      transferId,
+      new Date().toISOString(),
+    );
+    if (!result.finalized && result.record) {
+      duplicateSettlements++;
     }
-    return {
-      totalRequests: transferAttempts + reconciliationRequests,
-      transferAttempts,
-      reconciliationRequests,
-      uniqueTransfers: transfers.size,
-      duplicateAttempts,
-      duplicateSettlements,
-      bankSuccesses,
-      bankFailures,
-      pendingTransfers,
-      clientDisconnects,
-    };
+    return result.record;
+  };
+
+  const scheduleFinalization = (
+    transferId: string,
+    delayMs: number,
+    onDone?: (record: BankTransferRecord | null) => void,
+  ) => {
+    const timer = setTimeout(
+      () => {
+        timers.delete(timer);
+        void finalizeRecord(transferId).then(
+          (record) => onDone?.(record),
+          () => {},
+        );
+      },
+      Math.max(0, delayMs),
+    );
+    timers.add(timer);
+  };
+
+  const init = async () => {
+    await repository.init();
+    const pending = await repository.listPending();
+    const now = Date.now();
+    for (const row of pending) {
+      const dueAt = Date.parse(row.scheduledCompleteAt);
+      if (now >= dueAt) {
+        await finalizeRecord(row.transferId);
+      } else {
+        scheduleFinalization(row.transferId, dueAt - now);
+      }
+    }
+    lastStats = await repository.countStats();
+  };
+
+  const close = async () => {
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await repository.close();
   };
 
   const server = createServer((request, response) => {
@@ -199,7 +266,10 @@ export function createBankSimulator(config: BankSimulatorConfig): {
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/v1/__f2/metrics") {
-        sendJson(response, 200, { success: true, data: snapshot() });
+        sendJson(response, 200, {
+          success: true,
+          data: await snapshotAsync(),
+        });
         return;
       }
       if (request.method === "POST" && url.pathname === "/api/v1/transfers") {
@@ -224,14 +294,42 @@ export function createBankSimulator(config: BankSimulatorConfig): {
         )
           throw new RequestProblem(400, "INVALID_TRANSFER");
 
-        const existing = transfers.get(rawKey);
-        if (existing) {
+        const transferId = randomUUID();
+        const nowMs = Date.now();
+        const createdAt = new Date(nowMs).toISOString();
+        const scheduledCompleteAt = new Date(
+          nowMs + config.delayMs,
+        ).toISOString();
+        const outcome = await repository.createOrReplay({
+          idempotencyKey: rawKey,
+          requestHash: hashTransferRequest(body.orderId, body.amountVnd),
+          orderId: body.orderId,
+          amountVnd: body.amountVnd,
+          transferId,
+          bankReference: `SIM-${transferId}`,
+          finalStatus: random() < config.failureRate ? "FAILED" : "SETTLED",
+          createdAt,
+          scheduledCompleteAt,
+        });
+
+        if (outcome.kind === "conflict_key") {
           duplicateAttempts++;
+          throw new RequestProblem(409, "IDEMPOTENCY_KEY_REUSED");
+        }
+        if (outcome.kind === "conflict_order") {
+          duplicateAttempts++;
+          throw new RequestProblem(409, "ORDER_ALREADY_TRANSFERRED");
+        }
+
+        if (outcome.kind === "replay") {
+          duplicateAttempts++;
+          let existing = outcome.record;
           if (
-            existing.orderId !== body.orderId ||
-            existing.amountVnd !== body.amountVnd
-          )
-            throw new RequestProblem(409, "IDEMPOTENCY_KEY_REUSED");
+            existing.status === "PROCESSING" &&
+            Date.now() >= Date.parse(existing.scheduledCompleteAt)
+          ) {
+            existing = (await finalizeRecord(existing.transferId)) ?? existing;
+          }
           sendJson(response, existing.status === "PROCESSING" ? 202 : 200, {
             success: true,
             data: {
@@ -240,49 +338,37 @@ export function createBankSimulator(config: BankSimulatorConfig): {
               amountVnd: existing.amountVnd,
               status:
                 existing.status === "PROCESSING" ? "PENDING" : existing.status,
+              bankReference: existing.bankReference,
               replayed: true,
             },
           });
           return;
         }
 
-        const transfer: TransferEntry = {
-          transferId: randomUUID(),
-          orderId: body.orderId,
-          amountVnd: body.amountVnd,
-          status: "PROCESSING",
-          finalStatus: random() < config.failureRate ? "FAILED" : "SETTLED",
-          createdAt: new Date().toISOString(),
-          completedAt: null,
-          finalizationCount: 0,
-        };
-        transfers.set(rawKey, transfer);
+        const transfer = outcome.record;
         response.on("close", () => {
           if (!response.writableEnded && transfer.status === "PROCESSING")
             clientDisconnects++;
         });
-        setTimeout(() => {
-          if (
-            transfer.status !== "PROCESSING" ||
-            transfer.finalizationCount > 0
-          ) {
-            duplicateSettlements++;
-            return;
-          }
-          transfer.finalizationCount++;
-          transfer.status = transfer.finalStatus;
-          transfer.completedAt = new Date().toISOString();
-          sendJson(response, 200, {
-            success: true,
-            data: {
-              transferId: transfer.transferId,
-              orderId: transfer.orderId,
-              amountVnd: transfer.amountVnd,
-              status: transfer.status,
-              replayed: false,
-            },
-          });
-        }, config.delayMs);
+        scheduleFinalization(
+          transfer.transferId,
+          config.delayMs,
+          (finalized) => {
+            if (!finalized) return;
+            transfer.status = finalized.status;
+            sendJson(response, 200, {
+              success: true,
+              data: {
+                transferId: finalized.transferId,
+                orderId: finalized.orderId,
+                amountVnd: finalized.amountVnd,
+                status: finalized.status,
+                bankReference: finalized.bankReference,
+                replayed: false,
+              },
+            });
+          },
+        );
         return;
       }
 
@@ -297,8 +383,14 @@ export function createBankSimulator(config: BankSimulatorConfig): {
         } catch {
           throw new RequestProblem(400, "INVALID_IDEMPOTENCY_KEY");
         }
-        const transfer = transfers.get(key);
+        let transfer = await repository.findByIdempotencyKey(key);
         if (!transfer) throw new RequestProblem(404, "TRANSFER_NOT_FOUND");
+        if (
+          transfer.status === "PROCESSING" &&
+          Date.now() >= Date.parse(transfer.scheduledCompleteAt)
+        ) {
+          transfer = (await finalizeRecord(transfer.transferId)) ?? transfer;
+        }
         sendJson(response, 200, {
           success: true,
           data: {
@@ -306,6 +398,7 @@ export function createBankSimulator(config: BankSimulatorConfig): {
             orderId: transfer.orderId,
             amountVnd: transfer.amountVnd,
             status: transfer.status,
+            bankReference: transfer.bankReference,
             createdAt: transfer.createdAt,
             completedAt: transfer.completedAt,
           },
@@ -321,7 +414,7 @@ export function createBankSimulator(config: BankSimulatorConfig): {
       problem(response, 500, "BANK_SIMULATOR_ERROR");
     });
   });
-  return { server, snapshot };
+  return { server, snapshot, snapshotAsync, init, close };
 }
 
 export const BANK_SIMULATOR_DEFAULTS = {

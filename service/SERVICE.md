@@ -21,7 +21,7 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | Tệp | Làm gì |
 | --- | --- |
 | `main.ts` | Khởi động: `startPaymentService()` |
-| `app.ts` | Module của service (controller, provider, guard) và `bootstrapService`; nhận nguồn mốc, BankClient và resolver người nhận để test thay |
+| `app.ts` | Module của service (controller, provider, guard) và `bootstrapService`; nhận nguồn mốc, BankClient/BankProvider, resolver người nhận và gắn `PaymentRecoveryWorker` |
 | `storage.ts` | Index duy nhất cho Order, reservation đang hiệu lực và bank transfer theo order/key trong PostgreSQL; chỉ nhận `file` (dev, test) và `postgres` |
 | `payment-orders/milestone-id.ts` | Quy tắc `milestoneId`: không rỗng, không khoảng trắng đầu cuối, tối đa 2000 byte, không NUL hay surrogate lẻ |
 | `payment-orders/payment-order.ts` | Kiểu lệnh chi, trạng thái, `isPayableDecision` (BR-B10), phần lộ ra ngoài |
@@ -30,13 +30,16 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | `payment-orders/execution-members-reader.ts` | Reader GET Execution members; giữ nguyên duty/scope null, đối chiếu assignment theo sequence; gọi bằng token người dùng, không cấp quyền |
 | `payment-orders/decision-reader.ts` | GET chính xác evaluation đã pin; kiểm ID, facts, tiền, bộ luật/hash; không fallback sang latest khi có ID |
 | `payment-orders/execution-reservation-client.ts` | Adapter HTTP S4: JWT cho reserve, khóa nội bộ cho GET/confirm/cancel, timeout, strict response và không retry mù |
-| `payment-orders/reservation-intent.ts` | Bản ghi durable của reservation và các trạng thái saga, chỉ lưu hash Idempotency-Key |
-| `bank-simulator/main.ts` | Entrypoint độc lập cho ngân hàng giả lập; chỉ bind loopback, không thuộc Nest Payment hoặc gateway |
-| `bank-simulator/bank-simulator.ts` | HTTP simulator, idempotency, delayed result, seeded outcome và metrics cục bộ |
+| `payment-orders/reservation-intent.ts` | Bản ghi durable của reservation, trạng thái saga, trường recovery và `recoverySystemActor` ít quyền nhất; chỉ lưu hash Idempotency-Key |
+| `payment-orders/payment-recovery.worker.ts` | Worker đối soát tự động cho reservation/transfer chưa kết thúc: lease lock, phục hồi stale lock, exponential backoff, retry có giới hạn và leo thang thủ công |
+| `bank-simulator/main.ts` | Entrypoint độc lập cho ngân hàng giả lập; chỉ bind loopback, mở `BankSimulatorRepository` (`memory` hoặc `postgres`), không thuộc Nest Payment hoặc gateway |
+| `bank-simulator/bank-simulator-repository.ts` | Repository cho Bank Simulator: `PostgresBankSimulatorRepository` (schema riêng `bank_simulator`, unique constraint, không fallback memory) và `MemoryBankSimulatorRepository` cho unit test |
+| `bank-simulator/bank-simulator.ts` | HTTP simulator, idempotency theo `requestHash`, delayed result, seeded outcome, phục hồi giao dịch `PROCESSING` qua repository và metrics cục bộ |
+| `bank-simulator/bank-provider.ts` | Interface `BankProvider`, `SimulatorBankProvider`, cấu hình `BANK_PROVIDER=SIMULATOR` / `LIVE_PAYOUT_ENABLED=false` và điểm mở rộng cho `PayOSBankProvider` (Phase 2.18) |
 | `bank-simulator/bank-client.ts` | HTTP client cho simulator; POST không tự retry, GET tra cứu, timeout, breaker và bulkhead |
-| `bank-simulator/transfer-intent.ts` | Collection và trạng thái riêng của ngân hàng: PENDING, PROCESSING, SETTLED, FAILED |
+| `bank-simulator/transfer-intent.ts` | Collection và trạng thái riêng của ngân hàng: PENDING, PROCESSING, SETTLED, FAILED, `provider` cố định và trạng thái recovery |
 | `bank-simulator/settlement-recipients.ts` | Chọn người nhận từ Finance Approver đã xác thực; kiểm metadata, không đọc danh sách từ caller hoặc toàn bộ members |
-| `bank-simulator/bank-transfers.service.ts` | Gửi lệnh sau S4 CONFIRMED, lưu intent/key, đối soát sau timeout, audit và outbox terminal |
+| `bank-simulator/bank-transfers.service.ts` | Gửi lệnh sau S4 CONFIRMED qua `BankProvider`, khóa provider trên intent, đối soát sau timeout, audit và outbox terminal |
 | `bank-simulator/bank-transfers.controller.ts` | API gửi, xem, lịch sử, retry và reconcile cho Finance Approver bên mua |
 | `payment-orders/payment-orders.service.ts` | Saga reservation → Order/audit/outbox atomic → confirmation; cancellation khi commit thất bại, reconcile khi kết quả HTTP chưa rõ |
 | `payment-orders/payment-orders.controller.ts` | Route `/payment-orders` và `/{id}/reconcile`, quyền `payments:transfer`, idempotency theo tổ chức |
@@ -117,8 +120,7 @@ Chi tiết ở `service/openapi.yaml`. Mỗi endpoint có ít nhất một lỗi
 ## Bank Simulator local
 
 Đây là tiến trình thử nghiệm riêng, không phải endpoint Payment và không có gateway route.
-BankTransfersService gọi qua BankClient sau hành động Finance Approver. Tiến trình chỉ bind `127.0.0.1`; trạng thái lưu trong memory của
-tiến trình và mất khi tiến trình dừng.
+BankTransfersService gọi qua `BankProvider` (`SimulatorBankProvider`) sau hành động Finance Approver. Tiến trình chỉ bind `127.0.0.1`; hỗ trợ `MemoryBankSimulatorRepository` (unit test) và `PostgresBankSimulatorRepository` (schema riêng `bank_simulator`, unique constraint trên `idempotency_key` và `order_id`, không fallback memory khi PostgreSQL lỗi).
 
 | Phương thức, đường dẫn của tiến trình simulator | Kết quả |
 | --- | --- |
@@ -135,7 +137,7 @@ Khởi động riêng sau khi build bằng `node service/dist/bank-simulator/mai
 
 BankClient dùng ServiceClient với timeout 3000 ms, breaker 5 lỗi/10 giây/mở 10 giây và bulkhead 5
 request. GET tra cứu có retry theo cấu hình; POST đặt retries=0, do Payment điều phối sau GET.
-Simulator giữ dữ liệu trong memory; restart simulator làm mất trạng thái ngân hàng giả lập.
+Simulator hỗ trợ `BANK_SIMULATOR_STORAGE=postgres` (`BANK_SIMULATOR_PG_SCHEMA=bank_simulator`) để giữ trạng thái qua restart; mặc định `memory` cho unit test cục bộ.
 
 ## Sự kiện
 
@@ -376,3 +378,23 @@ Kết quả runtime và các giới hạn stack local nằm ở docs/bao-cao/TV5
   local với chính AuditService đọc từ checkout sibling: A có trong recipientIds nhận mỗi loại đúng
   một notification, B ngoài danh sách nhận 0; gửi lại cùng UUID không tạo bản thứ hai.
 - Chưa E2E với Execution deployment thật hoặc consumer Execution; chưa production-ready.
+
+## Phase 2.17 — Payment Recovery & Durability
+
+- **Durable Bank Simulator**: `PostgresBankSimulatorRepository` lưu `transfer_id`, `idempotency_key`,
+  `request_hash`, `order_id`, `amount_vnd`, `status`, `final_status`, `bank_reference`,
+  `scheduled_complete_at`, `completed_at`, `finalization_count` trong schema riêng `bank_simulator`
+  với unique constraint trên `idempotency_key` và `order_id`. Giữ `MemoryBankSimulatorRepository` cho
+  unit test; không tự động fallback sang memory khi PostgreSQL lỗi.
+- **BankProvider abstraction**: Tách `BankProvider` khỏi `BankClient`. Phase 2.17 triển khai
+  `SimulatorBankProvider` (`BANK_PROVIDER=SIMULATOR`, `LIVE_PAYOUT_ENABLED=false`) và lưu `provider`
+  cố định cùng `TransferIntent`; không cho phép đổi provider của giao dịch đang xử lý hay fallback
+  giữa các provider khi kết quả chưa xác định. Chừa điểm mở rộng cho `PayOSBankProvider` ở Phase
+  2.18; không viết adapter payOS hoặc kích hoạt live payout trong phase này.
+- **Automatic reconciliation (`PaymentRecoveryWorker`)**: Chạy nền và hỗ trợ `reconcileOnce()` cho
+  `RESERVING`, `ORDER_COMMITTED`, `CONFIRMATION_PENDING`, `CANCELLATION_PENDING` (dùng
+  `X-Payment-Key`, không lưu JWT người dùng hết hạn, không tự cấp quyền) và `TransferIntent`
+  `PENDING`/`PROCESSING` (tra cứu `byIdempotencyKey` trước khi gửi lại cùng key/body). Lưu trạng
+  thái recovery bền vững, áp dụng lease lock chống trùng worker, phục hồi stale lock sau restart,
+  exponential backoff và giới hạn số lần thử; hết giới hạn chuyển sang
+  `MANUAL_RECONCILIATION_REQUIRED` (`manualReconciliationRequired=true`), không tự đánh dấu `FAILED`.

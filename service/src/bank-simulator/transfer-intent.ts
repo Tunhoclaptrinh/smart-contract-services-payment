@@ -1,4 +1,5 @@
 import type { RecordEntity } from "@sc/nest-common";
+import type { BankProviderName } from "./bank-provider";
 
 export const BANK_TRANSFER_INTENTS = "bank-transfer-intents";
 export const BANK_TRANSFER_STATUSES = [
@@ -9,6 +10,14 @@ export const BANK_TRANSFER_STATUSES = [
 ] as const;
 export type BankTransferStatus = (typeof BANK_TRANSFER_STATUSES)[number];
 
+export const RECOVERY_STATUSES = [
+  "IDLE",
+  "RETRYING",
+  "MANUAL_RECONCILIATION_REQUIRED",
+  "RECOVERED",
+] as const;
+export type RecoveryStatus = (typeof RECOVERY_STATUSES)[number];
+
 export interface TransferAttempt {
   number: number;
   actorId: string;
@@ -16,13 +25,14 @@ export interface TransferAttempt {
   outcome: string;
 }
 
-/** One durable bank instruction per Payment Order. The bank key and payload never change. */
+/** One durable bank instruction per Payment Order. The bank key, provider and payload never change. */
 export interface TransferIntent extends RecordEntity {
   organizationId: string;
   orderId: string;
   transferId: string | null;
   idempotencyKey: string;
   amountVnd: string;
+  provider?: BankProviderName;
   status: BankTransferStatus;
   attempts: number;
   reference: string | null;
@@ -31,4 +41,12 @@ export interface TransferIntent extends RecordEntity {
   inFlightUntil?: number;
   /** Frozen when the authenticated finance approver sends the bank instruction. */
   recipientIds?: string[];
+  /** Durable automatic reconciliation state. */
+  recoveryAttempts?: number;
+  recoveryStatus?: RecoveryStatus;
+  manualReconciliationRequired?: boolean;
+  nextRetryAt?: string | null;
+  lastRecoveryError?: string | null;
+  recoveryLeaseOwner?: string | null;
+  recoveryLeaseUntil?: number | null;
 }

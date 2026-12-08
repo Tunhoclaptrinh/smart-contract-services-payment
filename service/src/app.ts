@@ -18,19 +18,25 @@ import { PaymentOrdersController } from "./payment-orders/payment-orders.control
 import { PaymentOrdersService } from "./payment-orders/payment-orders.service";
 import { ensurePaymentStorage } from "./storage";
 import { BankClient } from "./bank-simulator/bank-client";
+import {
+  BankProvider,
+  resolveBankProvider,
+} from "./bank-simulator/bank-provider";
 import { BankTransfersController } from "./bank-simulator/bank-transfers.controller";
 import { BankTransfersService } from "./bank-simulator/bank-transfers.service";
 import {
   AuthenticatedApproverRecipients,
   SettlementRecipients,
 } from "./bank-simulator/settlement-recipients";
+import { PaymentRecoveryWorker } from "./payment-orders/payment-recovery.worker";
 
 /** The service's module around one source of payable milestones (tests pass their own). */
 export function paymentModule(
   source: PayableMilestoneSource,
-  bank: BankClient = new BankClient(),
+  bank: BankClient | BankProvider = new BankClient(),
   recipients: SettlementRecipients = new AuthenticatedApproverRecipients(),
 ): Type<unknown> {
+  const bankProvider = resolveBankProvider(bank);
   @Module({
     controllers: [
       HealthController,
@@ -44,7 +50,8 @@ export function paymentModule(
       BaseService,
       PaymentOrdersService,
       BankTransfersService,
-      { provide: BankClient, useValue: bank },
+      PaymentRecoveryWorker,
+      { provide: BankProvider, useValue: bankProvider },
       { provide: SettlementRecipients, useValue: recipients },
       { provide: PayableMilestoneSource, useValue: source },
       // Order matters: the token sets req.user, then roles and permissions are checked.
@@ -58,7 +65,7 @@ export function paymentModule(
 
 export function startPaymentService(
   source: PayableMilestoneSource = new ReadOnlyPayableMilestoneSource(),
-  bank: BankClient = new BankClient(),
+  bank: BankClient | BankProvider = new BankClient(),
   recipients: SettlementRecipients = new AuthenticatedApproverRecipients(),
 ): Promise<INestApplication> {
   return bootstrapService({
