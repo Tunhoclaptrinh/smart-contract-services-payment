@@ -1224,3 +1224,112 @@ test("live-provider hardening: response header signatures, 607, 403, Cloudflare 
     );
   }
 });
+
+test("live-provider balance schema: string/number balances, strict VND validation, and signature verification before normalization", async (t) => {
+  const cases = [
+    {
+      label: "string-18000",
+      data: {
+        accountNumber: "0123456789",
+        accountName: "ACME",
+        currency: "VND",
+        balance: "18000",
+      },
+      expectOk: true,
+      expectedBalance: 18000,
+      expectedRaw: "18000",
+    },
+    {
+      label: "number-18000",
+      data: { currency: "VND", balance: 18000 },
+      expectOk: true,
+      expectedBalance: 18000,
+      expectedRaw: "18000",
+    },
+    {
+      label: "string-0",
+      data: { currency: "VND", balance: "0" },
+      expectOk: true,
+      expectedBalance: 0,
+      expectedRaw: "0",
+    },
+    {
+      label: "malformed-decimal",
+      data: { currency: "VND", balance: "18000.5" },
+      expectOk: false,
+    },
+    {
+      label: "malformed-alpha",
+      data: { currency: "VND", balance: "18000abc" },
+      expectOk: false,
+    },
+    {
+      label: "malformed-empty",
+      data: { currency: "VND", balance: "" },
+      expectOk: false,
+    },
+    {
+      label: "negative-string",
+      data: { currency: "VND", balance: "-100" },
+      expectOk: false,
+    },
+    {
+      label: "negative-number",
+      data: { currency: "VND", balance: -100 },
+      expectOk: false,
+    },
+    {
+      label: "unsafe-int-string",
+      data: { currency: "VND", balance: "9007199254740993" },
+      expectOk: false,
+    },
+    {
+      label: "unsafe-int-number",
+      data: { currency: "VND", balance: 9007199254740993 },
+      expectOk: false,
+    },
+    {
+      label: "mismatched-sig-before-normalization",
+      data: { currency: "VND", balance: "bad-value" },
+      signPayload: { currency: "VND", balance: "18000" },
+      expectOk: false,
+      expectedError: /PAYOS_INVALID_RESPONSE_SIGNATURE/,
+    },
+  ];
+
+  let current = cases[0];
+  const srv = createServer((req, res) => {
+    const payloadToSign = current.signPayload ?? current.data;
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "x-signature": signPayOSData(payloadToSign, TEST_CREDS.checksumKey),
+    });
+    res.end(
+      JSON.stringify({ code: "00", desc: "success", data: current.data }),
+    );
+  });
+  srv.listen(0, "127.0.0.1");
+  await once(srv, "listening");
+  t.after(() => srv.close());
+  const { port } = srv.address();
+  const client = new PayOSClient({
+    baseUrl: `http://127.0.0.1:${port}`,
+    ...TEST_CREDS,
+    timeoutMs: 1000,
+  });
+
+  for (const c of cases) {
+    current = c;
+    if (c.expectOk) {
+      const res = await client.getAccountBalance();
+      assert.equal(res.balance, c.expectedBalance, c.label);
+      assert.equal(res.rawBalance, c.expectedRaw, c.label);
+    } else {
+      await assert.rejects(
+        () => client.getAccountBalance(),
+        c.expectedError ?? /PAYOS_INVALID_RESPONSE/,
+        c.label,
+      );
+    }
+  }
+});

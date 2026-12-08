@@ -55,6 +55,31 @@ export interface PayOSAccountBalance {
   accountName?: string;
   currency?: string;
   balance: number;
+  rawBalance: string;
+}
+
+export function parseStrictPayOSBalance(raw: unknown): {
+  balance: number;
+  rawBalance: string;
+} {
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw) || raw < 0) {
+      throw new BadGatewayException("PAYOS_INVALID_RESPONSE");
+    }
+    return { balance: raw, rawBalance: String(raw) };
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      throw new BadGatewayException("PAYOS_INVALID_RESPONSE");
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isSafeInteger(parsed) || parsed < 0) {
+      throw new BadGatewayException("PAYOS_INVALID_RESPONSE");
+    }
+    return { balance: parsed, rawBalance: trimmed };
+  }
+  throw new BadGatewayException("PAYOS_INVALID_RESPONSE");
 }
 
 export interface PayOSEstimateCreditRequest {
@@ -239,20 +264,29 @@ export class PayOSClient {
   }
 
   async getAccountBalance(): Promise<PayOSAccountBalance> {
-    const data = await this.send<PayOSAccountBalance>(
-      "GET",
-      "/v1/payouts-account/balance",
-      { requireResponseSignature: true },
-    );
-    if (
-      !data ||
-      typeof data !== "object" ||
-      typeof data.balance !== "number" ||
-      !Number.isFinite(data.balance)
-    ) {
+    const data = await this.send<{
+      accountNumber?: unknown;
+      accountName?: unknown;
+      currency?: unknown;
+      balance?: unknown;
+    }>("GET", "/v1/payouts-account/balance", {
+      requireResponseSignature: true,
+    });
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
       throw new BadGatewayException("PAYOS_INVALID_RESPONSE");
     }
-    return data;
+    const { balance, rawBalance } = parseStrictPayOSBalance(data.balance);
+    return {
+      ...(typeof data.accountNumber === "string"
+        ? { accountNumber: data.accountNumber }
+        : {}),
+      ...(typeof data.accountName === "string"
+        ? { accountName: data.accountName }
+        : {}),
+      ...(typeof data.currency === "string" ? { currency: data.currency } : {}),
+      balance,
+      rawBalance,
+    };
   }
 
   async estimateCredit(

@@ -5,6 +5,13 @@ cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 
 ## 2026-12-08 — Phase 2.18 (Hardening): Live Provider SDK Comparison & Signature Verification
 
+- Sửa `PayOSClient.getAccountBalance()` hỗ trợ `balance` dạng chuỗi số nguyên chuẩn payOS
+  (`"18000"`, `PayoutAccountInfo.balance: string` trong `@payos/node`) lẫn số nguyên an toàn,
+  kèm kiểm tra nghiêm ngặt (chặn rỗng/chữ/âm/số thập phân/vượt `MAX_SAFE_INTEGER`) và luôn xác
+  minh chữ ký `x-signature` trên dữ liệu gốc trước khi chuẩn hóa.
+- Bổ sung báo cáo theo từng bước (`BALANCE CHECK`, `PAYOUT LOOKUP BY ID`, `PAYOUT LOOKUP BY REFERENCE`,
+  `STATUS MAPPING`) trong `service/scripts/verify-payos-readonly.mjs` với thông báo lỗi đã sanitize.
+
 - Sửa `PayOSClient` kiểm tra chữ ký phản hồi qua HTTP header `x-signature` trên `data` (khớp
   `@payos/node`, thay vì đọc `json.signature`), bắt buộc có chữ ký hợp lệ cho các endpoint payout
   và balance (`PAYOS_MISSING_RESPONSE_SIGNATURE`, `PAYOS_INVALID_RESPONSE_SIGNATURE`).
