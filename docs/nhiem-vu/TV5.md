@@ -66,7 +66,7 @@ luật; lệnh chi chỉ tạo từ quyết định trả tiền, không bao gi�
 | 9 | Circuit breaker + bulkhead quanh ngân hàng; phát `payment.settled` | |
 | 10 | Màn web: `<DecisionTrace>` (Compound), bộ luật, duyệt chi (hiển thị `PENDING`, gửi lại), kiểm chứng bộ luật | ≥ 5 test mỗi màn; type guard `isPayableDecision` |
 | 11 | Compose (hai service + ngân hàng mô phỏng), gateway, ≥ 5 request Postman (có ca 409 `ORDER_EXISTS`) | job `stack` xanh |
-| 12 | F2: ngân hàng chậm 5 s, lỗi 30%; đo lệnh trùng, tỷ lệ lỗi, thời gian breaker mở, số lệnh đối soát | bảng số liệu |
+| 12 | F2: ngân hàng chậm 5 s, lỗi 30%; đo lệnh trùng, tỷ lệ lỗi, thời gian breaker mở, số lệnh đối soát | bảng số liệu (`docs/bao-cao/TV5_F2_PHASE221.md`, `service/integration/f2-results-phase221/`) |
 
 ## Phối hợp
 

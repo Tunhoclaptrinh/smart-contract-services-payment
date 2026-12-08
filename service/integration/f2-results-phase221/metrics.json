@@ -1,0 +1,345 @@
+{
+  "phase": "2.21",
+  "runId": "f2-phase221-1796756333517",
+  "generatedAt": "2026-12-08T18:58:53.517Z",
+  "startedAt": "2026-12-08T18:54:53.572Z",
+  "commitSha": "9be0eae20df3a74a2615cf80fe3e78d107c06cbb",
+  "seedPrefix": "tv5-f2-phase221",
+  "runtime": {
+    "node": "v24.22.3",
+    "platform": "darwin",
+    "arch": "arm64",
+    "bankProvider": "SIMULATOR",
+    "livePayoutEnabled": false,
+    "database": "PostgreSQL 17.6 (isolated container 127.0.0.1:55432)",
+    "messageBroker": "RabbitMQ 3.13 (isolated container 127.0.0.1:55672)",
+    "upstreamBoundary": "Local HTTP stand-in for Execution S4 & Decision Evaluation"
+  },
+  "experiments": {
+    "f21Baseline": {
+      "scenario": "F2.1_BASELINE",
+      "config": { "delayMs": 0, "failureRate": 0, "sampleSize": 100 },
+      "totalRequests": 100,
+      "uniquePaymentOrders": 100,
+      "uniqueBankTransfers": 100,
+      "successfulTransfers": 100,
+      "failedTransfers": 0,
+      "duplicateSettlements": 0,
+      "outboxEvents": 200,
+      "elapsedMs": 32221.73,
+      "throughputReqPerSec": 3.1,
+      "latency": {
+        "count": 100,
+        "meanMs": 322.12,
+        "minMs": 41.16,
+        "p50Ms": 348.81,
+        "p95Ms": 389.36,
+        "p99Ms": 397.86,
+        "maxMs": 411.82
+      }
+    },
+    "f22Failure30": {
+      "scenario": "F2.2_BANK_FAILURE_30",
+      "configuredFailureRate": 0.3,
+      "totalRuns": 3,
+      "totalSampleSize": 300,
+      "aggregateSuccesses": 216,
+      "aggregateFailures": 84,
+      "aggregateObservedFailureRate": 0.28,
+      "aggregateDuplicateSettlements": 0,
+      "runs": [
+        {
+          "run": 1,
+          "seed": "tv5-f2-phase221-f2.2-run1",
+          "sampleSize": 100,
+          "configuredFailureRate": 0.3,
+          "observedFailureRate": 0.26,
+          "successfulTransfers": 74,
+          "failedTransfers": 26,
+          "pendingTransfers": 0,
+          "duplicateSettlements": 0,
+          "outboxSettledEvents": 74,
+          "outboxFailedEvents": 26,
+          "outboxTotalEvents": 200,
+          "latency": {
+            "count": 100,
+            "meanMs": 320.95,
+            "minMs": 28.89,
+            "p50Ms": 344.53,
+            "p95Ms": 386.89,
+            "p99Ms": 398.72,
+            "maxMs": 406.42
+          }
+        },
+        {
+          "run": 2,
+          "seed": "tv5-f2-phase221-f2.2-run2",
+          "sampleSize": 100,
+          "configuredFailureRate": 0.3,
+          "observedFailureRate": 0.26,
+          "successfulTransfers": 74,
+          "failedTransfers": 26,
+          "pendingTransfers": 0,
+          "duplicateSettlements": 0,
+          "outboxSettledEvents": 74,
+          "outboxFailedEvents": 26,
+          "outboxTotalEvents": 200,
+          "latency": {
+            "count": 100,
+            "meanMs": 318.97,
+            "minMs": 27.74,
+            "p50Ms": 348.42,
+            "p95Ms": 386.71,
+            "p99Ms": 398.24,
+            "maxMs": 469.62
+          }
+        },
+        {
+          "run": 3,
+          "seed": "tv5-f2-phase221-f2.2-run3",
+          "sampleSize": 100,
+          "configuredFailureRate": 0.3,
+          "observedFailureRate": 0.32,
+          "successfulTransfers": 68,
+          "failedTransfers": 32,
+          "pendingTransfers": 0,
+          "duplicateSettlements": 0,
+          "outboxSettledEvents": 68,
+          "outboxFailedEvents": 32,
+          "outboxTotalEvents": 200,
+          "latency": {
+            "count": 100,
+            "meanMs": 319.64,
+            "minMs": 30.8,
+            "p50Ms": 341.78,
+            "p95Ms": 391.37,
+            "p99Ms": 416.43,
+            "maxMs": 560.44
+          }
+        }
+      ]
+    },
+    "f23SlowAndCombined": {
+      "scenario": "F2.3_SLOW_BANK_AND_COMBINED",
+      "slowOnly": {
+        "delayMs": 5000,
+        "clientTimeoutMs": 3000,
+        "sampleSize": 10,
+        "clientTimeouts": 10,
+        "pendingTransfersAfterInitialCall": 10,
+        "reconciledTransfers": 10,
+        "uniqueBankTransfers": 10,
+        "duplicateTransfersCreated": 0,
+        "duplicateSettlements": 0,
+        "initialCallLatency": {
+          "count": 10,
+          "meanMs": 3396.5,
+          "minMs": 3172.35,
+          "p50Ms": 3212.28,
+          "p95Ms": 3611.85,
+          "p99Ms": 3611.85,
+          "maxMs": 3611.85
+        },
+        "reconciliationDuration": {
+          "count": 10,
+          "meanMs": 2481.76,
+          "minMs": 512.15,
+          "p50Ms": 545.92,
+          "p95Ms": 10254.11,
+          "p99Ms": 10254.11,
+          "maxMs": 10254.11
+        }
+      },
+      "mandatoryCombined": {
+        "delayMs": 5000,
+        "failureRateConfigured": 0.3,
+        "clientTimeoutMs": 3000,
+        "sampleSize": 20,
+        "clientTimeouts": 20,
+        "initialPendingTransfers": 20,
+        "reconciledPendingTransfers": 20,
+        "finalSettled": 15,
+        "finalFailed": 5,
+        "observedBankFailureRate": 0.25,
+        "uniqueBankTransfers": 20,
+        "duplicatePayments": 0,
+        "duplicateSettlements": 0,
+        "recoveryElapsedMs": 2473.99,
+        "initialCallLatency": {
+          "count": 20,
+          "meanMs": 3747.3,
+          "minMs": 3103.5,
+          "p50Ms": 3926.17,
+          "p95Ms": 4263.6,
+          "p99Ms": 4289.98,
+          "maxMs": 4289.98
+        }
+      }
+    },
+    "f24Retry": {
+      "scenario": "F2.4_RETRY",
+      "transient503Recovered": true,
+      "ambiguousOutcomeRecoveredWithoutSecondPost": true,
+      "terminalSettledRetryRejectedStatus": 409,
+      "stableIdempotencyKeyAndProvider": true,
+      "totalPostAttempts": 3,
+      "totalLookupGets": 2,
+      "subcaseAElapsedMs": 67.06,
+      "subcaseBElapsedMs": 81.81,
+      "recoveryRate": 1
+    },
+    "f25CircuitBreaker": {
+      "scenario": "F2.5_CIRCUIT_BREAKER",
+      "transitions": ["CLOSED", "OPEN", "HALF_OPEN", "CLOSED"],
+      "configuredThreshold": 5,
+      "configuredWindowMs": 10000,
+      "configuredOpenMs": 10000,
+      "businessFailuresDidNotTripBreaker": true,
+      "requestsBeforeOpening": 5,
+      "requestsRejectedWhileOpen": 3,
+      "upstreamRequestsDuringTrip": 15,
+      "upstreamRequestsWhileOpen": 1,
+      "actualOpenDurationMs": 10017.15,
+      "recoveryDurationMs": 3.56
+    },
+    "f26Bulkhead": {
+      "scenario": "F2.6_BULKHEAD",
+      "configuredLimit": 5,
+      "levels": [
+        {
+          "concurrency": 1,
+          "configuredMaxConcurrent": 5,
+          "accepted": 1,
+          "rejected": 0,
+          "maxConcurrentUpstreamObserved": 1,
+          "latency": {
+            "count": 1,
+            "meanMs": 354.97,
+            "minMs": 354.97,
+            "p50Ms": 354.97,
+            "p95Ms": 354.97,
+            "p99Ms": 354.97,
+            "maxMs": 354.97
+          }
+        },
+        {
+          "concurrency": 5,
+          "configuredMaxConcurrent": 5,
+          "accepted": 5,
+          "rejected": 0,
+          "maxConcurrentUpstreamObserved": 5,
+          "latency": {
+            "count": 5,
+            "meanMs": 357.3,
+            "minMs": 357.15,
+            "p50Ms": 357.16,
+            "p95Ms": 357.76,
+            "p99Ms": 357.76,
+            "maxMs": 357.76
+          }
+        },
+        {
+          "concurrency": 10,
+          "configuredMaxConcurrent": 5,
+          "accepted": 5,
+          "rejected": 5,
+          "maxConcurrentUpstreamObserved": 5,
+          "latency": {
+            "count": 10,
+            "meanMs": 178.44,
+            "minMs": 0.36,
+            "p50Ms": 0.44,
+            "p95Ms": 356.85,
+            "p99Ms": 356.85,
+            "maxMs": 356.85
+          }
+        },
+        {
+          "concurrency": 20,
+          "configuredMaxConcurrent": 5,
+          "accepted": 5,
+          "rejected": 15,
+          "maxConcurrentUpstreamObserved": 5,
+          "latency": {
+            "count": 20,
+            "meanMs": 89.39,
+            "minMs": 0.3,
+            "p50Ms": 0.5,
+            "p95Ms": 356.31,
+            "p99Ms": 356.36,
+            "maxMs": 356.36
+          }
+        },
+        {
+          "concurrency": 50,
+          "configuredMaxConcurrent": 5,
+          "accepted": 5,
+          "rejected": 45,
+          "maxConcurrentUpstreamObserved": 5,
+          "latency": {
+            "count": 50,
+            "meanMs": 36.01,
+            "minMs": 0.3,
+            "p50Ms": 0.63,
+            "p95Ms": 354.75,
+            "p99Ms": 354.89,
+            "maxMs": 354.89
+          }
+        }
+      ]
+    },
+    "f27Idempotency": {
+      "scenario": "F2.7_IDEMPOTENCY",
+      "runs": [
+        {
+          "duplicateRequests": 5,
+          "orderCreatedResponses": 1,
+          "inProgress409Responses": 4,
+          "changedPayloadStatus": 422,
+          "persistedOrders": 1,
+          "persistedTransferIntents": 1,
+          "persistedTerminalEvents": 1
+        },
+        {
+          "duplicateRequests": 10,
+          "orderCreatedResponses": 1,
+          "inProgress409Responses": 9,
+          "changedPayloadStatus": 422,
+          "persistedOrders": 1,
+          "persistedTransferIntents": 1,
+          "persistedTerminalEvents": 1
+        },
+        {
+          "duplicateRequests": 50,
+          "orderCreatedResponses": 1,
+          "inProgress409Responses": 49,
+          "changedPayloadStatus": 422,
+          "persistedOrders": 1,
+          "persistedTransferIntents": 1,
+          "persistedTerminalEvents": 1
+        }
+      ],
+      "simulatorUniqueTransfers": 3,
+      "simulatorDuplicateSettlements": 0
+    },
+    "f28CrashRecovery": {
+      "scenario": "F2.8_CRASH_RECOVERY",
+      "bankSimulatorStorage": "postgres",
+      "pendingBeforeRestartRecovery": 1,
+      "pendingAfterRecovery": 0,
+      "finalTransferStatus": "SETTLED",
+      "uniqueTransferIntents": 1,
+      "settledOutboxEvents": 1,
+      "recoveryTimeMs": 483.21
+    },
+    "f29RabbitOutbox": {
+      "scenario": "F2.9_RABBITMQ_OUTBOX",
+      "terminalStateDurableWhileBrokerDown": true,
+      "unpublishedOutboxRetainedWhileDown": 1,
+      "unpublishedOutboxAfterRecovery": 0,
+      "brokerDeliveriesObserved": 2,
+      "uniqueLogicalNotifications": 1,
+      "stableEventId": "c3258ee0-4c72-4448-8699-9061885e9679"
+    }
+  }
+}
