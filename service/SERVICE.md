@@ -21,7 +21,7 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | Tệp | Làm gì |
 | --- | --- |
 | `main.ts` | Khởi động: `startPaymentService()` |
-| `app.ts` | Module của service (controller, provider, guard) và `bootstrapService`; nhận nguồn mốc, BankClient/BankProvider, resolver người nhận và gắn `PaymentRecoveryWorker` |
+| `app.ts` | Module của service (controller, provider, guard) và `bootstrapService`; nhận nguồn mốc, BankClient/BankProvider, resolver người nhận, `BeneficiaryDirectory` và gắn `PaymentRecoveryWorker` |
 | `storage.ts` | Index duy nhất cho Order, reservation đang hiệu lực và bank transfer theo order/key trong PostgreSQL; chỉ nhận `file` (dev, test) và `postgres` |
 | `payment-orders/milestone-id.ts` | Quy tắc `milestoneId`: không rỗng, không khoảng trắng đầu cuối, tối đa 2000 byte, không NUL hay surrogate lẻ |
 | `payment-orders/payment-order.ts` | Kiểu lệnh chi, trạng thái, `isPayableDecision` (BR-B10), phần lộ ra ngoài |
@@ -31,11 +31,16 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | `payment-orders/decision-reader.ts` | GET chính xác evaluation đã pin; kiểm ID, facts, tiền, bộ luật/hash; không fallback sang latest khi có ID |
 | `payment-orders/execution-reservation-client.ts` | Adapter HTTP S4: JWT cho reserve, khóa nội bộ cho GET/confirm/cancel, timeout, strict response và không retry mù |
 | `payment-orders/reservation-intent.ts` | Bản ghi durable của reservation, trạng thái saga, trường recovery và `recoverySystemActor` ít quyền nhất; chỉ lưu hash Idempotency-Key |
+| `payment-orders/beneficiary-snapshot.ts` | Interface `BeneficiaryDirectory`, `UnavailableBeneficiaryDirectory` fail-closed, `buildBeneficiarySnapshot` bất biến và `maskAccountNumber` |
 | `payment-orders/payment-recovery.worker.ts` | Worker đối soát tự động cho reservation/transfer chưa kết thúc: lease lock, phục hồi stale lock, exponential backoff, retry có giới hạn và leo thang thủ công |
 | `bank-simulator/main.ts` | Entrypoint độc lập cho ngân hàng giả lập; chỉ bind loopback, mở `BankSimulatorRepository` (`memory` hoặc `postgres`), không thuộc Nest Payment hoặc gateway |
 | `bank-simulator/bank-simulator-repository.ts` | Repository cho Bank Simulator: `PostgresBankSimulatorRepository` (schema riêng `bank_simulator`, unique constraint, không fallback memory) và `MemoryBankSimulatorRepository` cho unit test |
 | `bank-simulator/bank-simulator.ts` | HTTP simulator, idempotency theo `requestHash`, delayed result, seeded outcome, phục hồi giao dịch `PROCESSING` qua repository và metrics cục bộ |
-| `bank-simulator/bank-provider.ts` | Interface `BankProvider`, `SimulatorBankProvider`, cấu hình `BANK_PROVIDER=SIMULATOR` / `LIVE_PAYOUT_ENABLED=false` và điểm mở rộng cho `PayOSBankProvider` (Phase 2.18) |
+| `bank-simulator/bank-provider.ts` | Interface `BankProvider`, `SimulatorBankProvider`, cấu hình `BANK_PROVIDER`/`LIVE_PAYOUT_ENABLED` và factory chọn `SimulatorBankProvider` hoặc `PayOSBankProvider` |
+| `bank-simulator/payos-signature.ts` | Thuật toán ký và xác thực HMAC-SHA256 cho payOS Payout API v1 (`deepSortObject`, `canonicalizePayOSData`, `signPayOSData`, `verifyPayOSSignature`) |
+| `bank-simulator/payos-client.ts` | HTTP client cho payOS Payout API v1 (`https://api-merchant.payos.vn`), `redirect: "error"`, timeout, breaker và bulkhead |
+| `bank-simulator/payos-provider.ts` | `PayOSBankProvider` và `mapPayOSPayoutToInternal` ánh xạ `approvalState` + `transactions[].state` sang trạng thái nội bộ |
+| `bank-simulator/live-payout-guard.ts` | Kiểm tra an toàn live payout: `LIVE_PAYOUT_ENABLED`, credentials, chống demo/mock, hạn mức từng lệnh và hạn mức ngày atomic |
 | `bank-simulator/bank-client.ts` | HTTP client cho simulator; POST không tự retry, GET tra cứu, timeout, breaker và bulkhead |
 | `bank-simulator/transfer-intent.ts` | Collection và trạng thái riêng của ngân hàng: PENDING, PROCESSING, SETTLED, FAILED, `provider` cố định và trạng thái recovery |
 | `bank-simulator/settlement-recipients.ts` | Chọn người nhận từ Finance Approver đã xác thực; kiểm metadata, không đọc danh sách từ caller hoặc toàn bộ members |
@@ -398,3 +403,17 @@ Kết quả runtime và các giới hạn stack local nằm ở docs/bao-cao/TV5
   thái recovery bền vững, áp dụng lease lock chống trùng worker, phục hồi stale lock sau restart,
   exponential backoff và giới hạn số lần thử; hết giới hạn chuyển sang
   `MANUAL_RECONCILIATION_REQUIRED` (`manualReconciliationRequired=true`), không tự đánh dấu `FAILED`.
+
+## Phase 2.18 — Real Bank Provider Integration (payOS Payout API v1)
+
+- **Cấu hình mặc định an toàn**: `BANK_PROVIDER=SIMULATOR`, `LIVE_PAYOUT_ENABLED=false` (placeholder trong `service/.env.example`, không lưu secret trong Git). Khi bật `BANK_PROVIDER=PAYOS` + `LIVE_PAYOUT_ENABLED=true`, bắt buộc đủ `PAYOS_CLIENT_ID`, `PAYOS_API_KEY`, `PAYOS_CHECKSUM_KEY`, `LIVE_PAYOUT_MAX_AMOUNT_VND`, `LIVE_PAYOUT_DAILY_LIMIT_VND`.
+- **payOS Payout API v1 (`payos-signature.ts`, `payos-client.ts`, `payos-provider.ts`)**:
+  - Base URL production cố định `https://api-merchant.payos.vn` (`redirect: "error"`); URL mock chỉ cho phép khi `NODE_ENV !== "production"` và `PAYOS_ALLOW_MOCK_URL=true`.
+  - Ký request (`x-signature`) bằng HMAC-SHA256 canonical query string (deep sort alphabet, array giữ thứ tự, `null`/`undefined` -> `""`, `encodeURIComponent`), kèm `x-client-id`, `x-api-key`, `x-idempotency-key`; xác minh response header `x-signature` trên `data` theo chuẩn `@payos/node` (bắt buộc cho payout và balance).
+  - Hỗ trợ tạo lệnh chi (`POST /v1/payouts`), tra cứu theo payout ID (`GET /v1/payouts/{id}`), tìm theo `referenceId` (`GET /v1/payouts?referenceId=...`), số dư (`GET /v1/payouts-account/balance`) và ước tính chi phí (`POST /v1/payouts/estimate-credit`).
+  - Phân tách HTTP 200 `code: "607"` / `403` / Cloudflare non-JSON / timeout; kiểm chứng read-only qua `node service/scripts/verify-payos-readonly.mjs` (`LIVE_PAYOUT_ENABLED=false`, đã PASS với payOS production: balance `18000 VND`, lookup ID/reference, `x-signature` header, `SUCCEEDED` -> `SETTLED`, `2000 VND`).
+  - Full Payment Service live payout E2E: **NOT RUN** (còn thiếu `BeneficiaryDirectory` thật, ràng buộc sở hữu kênh chi theo tổ chức, Gateway E2E và phân quyền chi thật đã xác thực).
+- **Ánh xạ trạng thái & an toàn**:
+  - Chỉ `SETTLED` khi giao dịch thực tế trong `transactions[]` khớp `referenceId`, `amount`, `toBin`, `toAccountNumber` và có `state === "SUCCEEDED"`. `approvalState` hoàn tất nhưng `transactions[]` rỗng/đang xử lý vẫn giữ `PROCESSING`. Trạng thái lạ/mơ hồ giữ non-terminal.
+  - Timeout, 429, 5xx hoặc lookup 404 sau khi đã gửi (`attempts > 0`) không tự tạo lệnh thay thế; worker tra cứu theo `providerPayoutId` rồi `referenceId` và leo thang `MANUAL_RECONCILIATION_REQUIRED` nếu hết retry.
+  - `BeneficiaryDirectory` fail-closed (`UnavailableBeneficiaryDirectory`) khi chưa có nguồn xác thực tài khoản thụ hưởng; chặn `DEMO_LOGIN=true` và dữ liệu demo/mock; ẩn số tài khoản trong API view, audit và RabbitMQ event.

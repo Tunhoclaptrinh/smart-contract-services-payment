@@ -497,3 +497,47 @@ nhận `SETTLED` nhưng chết trước khi lưu DB; RabbitMQ mất kết nối;
 concurrent reconciliation; concurrent bank transfer; worker chết khi đang giữ lock (stale lock
 recovery); PostgreSQL rollback; replay terminal event; notification deduplication qua `AuditService`;
 và tenant isolation.
+
+## Phase 2.18 — Real Bank Provider Integration (payOS Payout API v1)
+
+### Cấu hình, Credentials & An toàn Live Payout
+- Mặc định: `BANK_PROVIDER=SIMULATOR`, `LIVE_PAYOUT_ENABLED=false`.
+- Biến môi trường payOS (placeholder trong `service/.env.example`, không lưu secret trong Git):
+  `PAYOS_CLIENT_ID`, `PAYOS_API_KEY`, `PAYOS_CHECKSUM_KEY`, `PAYOS_TIMEOUT_MS`,
+  `LIVE_PAYOUT_MAX_AMOUNT_VND`, `LIVE_PAYOUT_DAILY_LIMIT_VND`.
+- Điều kiện bắt buộc để chi thật: `LIVE_PAYOUT_ENABLED=true`, `BANK_PROVIDER=PAYOS`, đủ credentials,
+  `FINANCE_APPROVER` có `payments:transfer`, S4 reservation `CONFIRMED`, pinned Decision hợp lệ,
+  `BeneficiarySnapshot` `VERIFIED` khác tổ chức bên mua, không dùng `DEMO_LOGIN=true` hay dữ liệu
+  demo/mock, đạt hạn mức từng lệnh và hạn mức ngày atomic (`live-payout-daily-usage`).
+
+### Ánh xạ trạng thái & Recovery payOS
+- Chỉ `SETTLED` khi `transactions[].state === "SUCCEEDED"` và khớp `referenceId`, `amount`, `toBin`,
+  `toAccountNumber`. `approvalState` hoàn tất nhưng chưa có giao dịch `SUCCEEDED` vẫn giữ `PROCESSING`.
+- Recovery ưu tiên `GET /v1/payouts/{id}` theo `providerPayoutId`, sau đó `GET /v1/payouts?referenceId=...`.
+  Timeout / 429 / 5xx hoặc lookup rỗng sau khi đã gửi (`attempts > 0`) không tạo lệnh thay thế;
+  hết số lần thử sẽ chuyển `MANUAL_RECONCILIATION_REQUIRED`.
+- Giới hạn hiện tại: chưa nối nguồn `BeneficiaryDirectory` thật từ Contract/Identity và chưa chạy
+  kiểm thử với môi trường payOS thật. Quy trình kiểm thử live có kiểm soát sau này: cấp credentials
+  qua secret manager, nối `BeneficiaryDirectory` thật, đặt `LIVE_PAYOUT_MAX_AMOUNT_VND` nhỏ, bật
+  `LIVE_PAYOUT_ENABLED=true` và `BANK_PROVIDER=PAYOS` trên môi trường staging riêng với một lệnh thử.
+
+### Đối chiếu Live Provider & Hardening (Phase 2.18)
+- **A. Kết quả kiểm thử độc lập bằng `@payos/node` SDK (chủ dự án thực hiện)**:
+  - Payout thật 2,000 VND (`batch_4d2ea0da5f684c1f963b20e0bd4b0d0a`, reference `tv5_1796732871297`):
+    `approvalState: COMPLETED`, `transactionState: SUCCEEDED`, số dư 20,000 VND -> 18,000 VND, lookup read-only thành công.
+  - Lỗi nghiệp vụ HTTP 200 `code: "607"` (*Tai khoan dich khong hop le*) bị từ chối và không làm thay đổi số dư; HTTP 403 do IP whitelist cũ được khắc phục sau khi cập nhật IP whitelist.
+- **B. Nâng cấp Adapter (`PayOSClient`, `PayOSBankProvider`)**:
+  - Xác minh chữ ký phản hồi qua HTTP header `x-signature` trên `data` (khớp `@payos/node`), từ chối thiếu/sai chữ ký.
+  - Phân tách rõ HTTP 200 `code: "607"`, HTTP 401/403/404, 429, 5xx / Cloudflare HTML và timeout.
+  - Phát hiện trùng `referenceId`, giữ non-terminal khi trạng thái mâu thuẫn (`tx=SUCCEEDED` nhưng `approval!=COMPLETED`) hoặc `approvalState=COMPLETED` chưa có giao dịch, xử lý `RECEIVED`/`PROCESSING`/`ON_HOLD`/`CANCELLED`/`REVERSED`/`FAILED`.
+- **C. Kiểm chứng read-only qua Custom Adapter (`service/scripts/verify-payos-readonly.mjs`)**:
+  - Chủ dự án đã chạy thành công trên môi trường thật với `LIVE_PAYOUT_ENABLED=false` (không tạo payout mới):
+    `BALANCE CHECK: PASS (18000 VND)`, `PAYOUT LOOKUP BY ID: PASS`, `PAYOUT LOOKUP BY REFERENCE: PASS`,
+    `STATUS MAPPING: PASS`, `PAYOS ADAPTER CONNECTION: PASS`, `RESPONSE SIGNATURE: PASS`,
+    `TRANSACTION STATE: SUCCEEDED`, `INTERNAL STATUS: SETTLED`, `AMOUNT: 2000 VND`.
+- **D. Phân tách trạng thái & Các điều kiện còn lại trước Live E2E đầy đủ**:
+  - 1. Official SDK real payout: **PASS** (2,000 VND, `COMPLETED` / `SUCCEEDED`).
+  - 2. Custom client live read-only verification: **PASS** (18,000 VND balance, ID & reference lookup, `x-signature` header).
+  - 3. Internal status mapping: **PASS** (`SUCCEEDED` -> `SETTLED`).
+  - 4. Full Payment Service live payout E2E: **NOT RUN**.
+  - Các blocker còn lại: (1) tích hợp `BeneficiaryDirectory` thật từ Contract/Identity (hiện fail-closed); (2) ràng buộc quyền sở hữu kênh chi theo tổ chức (`organization funding-channel ownership`); (3) kiểm thử E2E qua API Gateway đầy đủ; (4) phân quyền/phê duyệt live payout đã xác thực.

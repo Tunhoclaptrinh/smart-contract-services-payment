@@ -5,6 +5,8 @@ import {
   type BankTransferResponse,
 } from "./bank-client";
 import type { BankTransfer } from "./bank-simulator";
+import { PayOSClient, payosConfigFromEnv } from "./payos-client";
+import { PayOSBankProvider } from "./payos-provider";
 
 export const BANK_PROVIDERS = ["SIMULATOR", "PAYOS"] as const;
 export type BankProviderName = (typeof BANK_PROVIDERS)[number];
@@ -12,6 +14,15 @@ export type BankProviderName = (typeof BANK_PROVIDERS)[number];
 export interface BankProviderConfig {
   provider: BankProviderName;
   livePayoutEnabled: boolean;
+}
+
+export interface BankLookupContext {
+  providerPayoutId?: string | null;
+  referenceId?: string;
+  orderId?: string;
+  amountVnd?: string;
+  toBin?: string;
+  toAccountNumber?: string;
 }
 
 export function bankProviderConfigFromEnv(
@@ -33,14 +44,16 @@ export function bankProviderConfigFromEnv(
 
 /**
  * Payment provider abstraction separating transfer execution/lookup from any concrete bank.
- * Phase 2.17 implements SimulatorBankProvider; Phase 2.18 adds PayOSBankProvider.
  */
 export abstract class BankProvider {
   abstract readonly name: BankProviderName;
   abstract transfer(
     request: BankTransferRequest,
   ): Promise<BankTransferResponse>;
-  abstract byIdempotencyKey(key: string): Promise<BankTransfer>;
+  abstract byIdempotencyKey(
+    key: string,
+    context?: BankLookupContext,
+  ): Promise<BankTransfer>;
 }
 
 export class SimulatorBankProvider extends BankProvider {
@@ -59,6 +72,17 @@ export class SimulatorBankProvider extends BankProvider {
   }
 }
 
+function isBankProvider(
+  value: BankClient | BankProvider,
+): value is BankProvider {
+  return (
+    value instanceof BankProvider ||
+    ("name" in value &&
+      typeof value.transfer === "function" &&
+      typeof value.byIdempotencyKey === "function")
+  );
+}
+
 export function resolveBankProvider(
   bank: BankClient | BankProvider = new BankClient(),
   env: NodeJS.ProcessEnv = process.env,
@@ -68,14 +92,20 @@ export function resolveBankProvider(
     if (!config.livePayoutEnabled) {
       throw new ServiceUnavailableException("LIVE_PAYOUT_DISABLED");
     }
-    throw new ServiceUnavailableException("PAYOS_PROVIDER_NOT_IMPLEMENTED");
+    if (isBankProvider(bank)) {
+      if (bank.name !== "PAYOS") {
+        throw new ServiceUnavailableException("BANK_PROVIDER_MISMATCH");
+      }
+      return bank;
+    }
+    return new PayOSBankProvider(new PayOSClient(payosConfigFromEnv(env)));
   }
   if (config.livePayoutEnabled) {
     throw new ServiceUnavailableException(
       "LIVE_PAYOUT_NOT_ALLOWED_WITH_SIMULATOR",
     );
   }
-  if (bank instanceof BankProvider) {
+  if (isBankProvider(bank)) {
     if (bank.name !== config.provider) {
       throw new ServiceUnavailableException("BANK_PROVIDER_MISMATCH");
     }

@@ -3,6 +3,46 @@
 Thay đổi của service này; mới nhất ở trên. `CHANGELOG.md` ở gốc repo là của phần nền (kéo từ repo
 cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 
+## 2026-12-08 — Phase 2.18 (Hardening): Live Provider SDK Comparison & Signature Verification
+
+- Sửa `PayOSClient.getAccountBalance()` hỗ trợ `balance` dạng chuỗi số nguyên chuẩn payOS
+  (`"18000"`, `PayoutAccountInfo.balance: string` trong `@payos/node`) lẫn số nguyên an toàn,
+  kèm kiểm tra nghiêm ngặt (chặn rỗng/chữ/âm/số thập phân/vượt `MAX_SAFE_INTEGER`) và luôn xác
+  minh chữ ký `x-signature` trên dữ liệu gốc trước khi chuẩn hóa.
+- Bổ sung báo cáo theo từng bước (`BALANCE CHECK`, `PAYOUT LOOKUP BY ID`, `PAYOUT LOOKUP BY REFERENCE`,
+  `STATUS MAPPING`) trong `service/scripts/verify-payos-readonly.mjs` với thông báo lỗi đã sanitize.
+- Ghi nhận kết quả chủ dự án chạy `verify-payos-readonly.mjs` trên production (read-only,
+  `LIVE_PAYOUT_ENABLED=false`, không tạo payout mới): `BALANCE CHECK: PASS (18000 VND)`,
+  `PAYOUT LOOKUP BY ID: PASS`, `PAYOUT LOOKUP BY REFERENCE: PASS`, `STATUS MAPPING: PASS`,
+  `RESPONSE SIGNATURE: PASS`, `TRANSACTION STATE: SUCCEEDED`, `INTERNAL STATUS: SETTLED`,
+  `AMOUNT: 2000 VND`; đồng thời chạy thông toàn bộ test PostgreSQL và RabbitMQ trên hạ tầng cô lập.
+
+- Sửa `PayOSClient` kiểm tra chữ ký phản hồi qua HTTP header `x-signature` trên `data` (khớp
+  `@payos/node`, thay vì đọc `json.signature`), bắt buộc có chữ ký hợp lệ cho các endpoint payout
+  và balance (`PAYOS_MISSING_RESPONSE_SIGNATURE`, `PAYOS_INVALID_RESPONSE_SIGNATURE`).
+- Phân tách rõ lỗi HTTP/transport (401, 403 IP whitelist, 404, 429, 5xx / Cloudflare HTML) và lỗi
+  nghiệp vụ HTTP 200 (vd `code: "607"` -> `PAYOS_ERROR_607`, không coi HTTP 200 là chi thành công).
+- Củng cố `mapPayOSPayoutToInternal`: phát hiện trùng `referenceId` (`PAYOS_DUPLICATE_MATCHING_TRANSACTIONS`
+  / `PAYOS_DUPLICATE_MATCHING_PAYOUTS`), chỉ ánh xạ `SETTLED` khi `approvalState === "COMPLETED"`
+  và `transactions[].state === "SUCCEEDED"`, giữ `PROCESSING` khi trạng thái mâu thuẫn, xử lý tường
+  minh `RECEIVED`, `PROCESSING`, `ON_HOLD`, `CANCELLED`, `REVERSED`, `FAILED`.
+- Thêm script kiểm chứng read-only `service/scripts/verify-payos-readonly.mjs` (không gọi `createPayout`,
+  giữ `LIVE_PAYOUT_ENABLED=false`) và mở rộng `service/test/payos-integration.test.mjs`.
+
+## 2026-12-08 — Phase 2.18: Real Bank Provider Integration (payOS Payout API v1)
+
+- Tích hợp `PayOSBankProvider`, `PayOSClient` và ký HMAC-SHA256 (`payos-signature.ts`) cho payOS
+  Payout API v1 (`https://api-merchant.payos.vn`, `redirect: "error"`, timeout, breaker, bulkhead).
+- Thêm `BeneficiaryDirectory` / `BeneficiarySnapshot` bất biến (mặc định fail-closed
+  `UnavailableBeneficiaryDirectory`), masking số tài khoản và chặn rò rỉ ra event/audit.
+- Thêm `live-payout-guard.ts`: mặc định `BANK_PROVIDER=SIMULATOR` và `LIVE_PAYOUT_ENABLED=false`;
+  yêu cầu credentials thật, S4 `CONFIRMED`, pinned Decision, chống demo/mock, hạn mức theo lệnh
+  (`LIVE_PAYOUT_MAX_AMOUNT_VND`) và hạn mức ngày atomic (`LIVE_PAYOUT_DAILY_LIMIT_VND`).
+- Ánh xạ chặt `approvalState` + `transactions[].state` sang `PENDING`/`PROCESSING`/`SETTLED`/`FAILED`;
+  giữ non-terminal với trạng thái lạ hoặc `approvalState` chỉ duyệt, và không tự gửi lại khi lookup
+  404 sau `attempts > 0` (chờ đối soát hoặc `MANUAL_RECONCILIATION_REQUIRED`).
+- Bổ sung bộ test mock HTTP payOS (`service/test/payos-integration.test.mjs`) kiểm 30 kịch bản.
+
 ## 2026-12-08 — Phase 2.17: Payment Recovery & Durability
 
 - Thêm `PostgresBankSimulatorRepository` (schema riêng `bank_simulator`, unique constraint trên

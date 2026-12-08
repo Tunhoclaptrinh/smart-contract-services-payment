@@ -31,6 +31,11 @@ export interface BankTransfer {
   createdAt: string;
   completedAt: string | null;
   replayed?: boolean;
+  providerPayoutId?: string | null;
+  providerTransactionId?: string | null;
+  approvalState?: string | null;
+  transactionState?: string | null;
+  providerReference?: string | null;
 }
 export interface BankSimulatorMetrics {
   totalRequests: number;

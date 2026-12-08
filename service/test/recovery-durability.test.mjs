@@ -145,7 +145,7 @@ test("BankProvider defaults to SIMULATOR with LIVE_PAYOUT_ENABLED=false and fail
         BANK_PROVIDER: "PAYOS",
         LIVE_PAYOUT_ENABLED: "true",
       }),
-    /PAYOS_PROVIDER_NOT_IMPLEMENTED/,
+    /PAYOS_CREDENTIALS_MISSING/,
   );
   assert.throws(
     () =>

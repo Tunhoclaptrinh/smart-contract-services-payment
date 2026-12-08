@@ -1,4 +1,5 @@
 import type { RecordEntity } from "@sc/nest-common";
+import type { BeneficiarySnapshot } from "../payment-orders/beneficiary-snapshot";
 import type { BankProviderName } from "./bank-provider";
 
 export const BANK_TRANSFER_INTENTS = "bank-transfer-intents";
@@ -33,6 +34,16 @@ export interface TransferIntent extends RecordEntity {
   idempotencyKey: string;
   amountVnd: string;
   provider?: BankProviderName;
+  providerChannelId?: string | null;
+  referenceId?: string | null;
+  beneficiarySnapshot?: BeneficiarySnapshot;
+  requestHash?: string | null;
+  requestPayload?: Record<string, unknown> | null;
+  providerPayoutId?: string | null;
+  providerTransactionId?: string | null;
+  approvalState?: string | null;
+  transactionState?: string | null;
+  providerReference?: string | null;
   status: BankTransferStatus;
   attempts: number;
   reference: string | null;
