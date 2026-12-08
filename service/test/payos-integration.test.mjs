@@ -142,8 +142,21 @@ async function startPayOSMock(t, options = {}) {
         body,
       });
 
-      const send = (status, payload) => {
-        res.writeHead(status, { "content-type": "application/json" });
+      const send = (
+        status,
+        payload,
+        includeHeaderSig = status === 200 &&
+          payload?.code === "00" &&
+          Boolean(payload?.data),
+      ) => {
+        const headers = { "content-type": "application/json" };
+        if (includeHeaderSig) {
+          headers["x-signature"] = signPayOSData(
+            payload.data,
+            TEST_CREDS.checksumKey,
+          );
+        }
+        res.writeHead(status, headers);
         res.end(JSON.stringify(payload));
       };
 
@@ -279,19 +292,23 @@ async function startPayOSMock(t, options = {}) {
 
         const respond = () => {
           if (mode === "BAD_RESPONSE_SIG") {
-            send(200, {
-              code: "00",
-              desc: "success",
-              data: record,
-              signature: "0".repeat(64),
+            res.writeHead(200, {
+              "content-type": "application/json",
+              "x-signature": "0".repeat(64),
             });
+            res.end(
+              JSON.stringify({
+                code: "00",
+                desc: "success",
+                data: record,
+              }),
+            );
             return;
           }
           send(200, {
             code: "00",
             desc: "success",
             data: record,
-            signature: signPayOSData(record, TEST_CREDS.checksumKey),
           });
         };
 
@@ -319,6 +336,15 @@ async function startPayOSMock(t, options = {}) {
         }
         const refId = url.searchParams.get("referenceId");
         const record = refId ? payoutsByRef.get(refId) : null;
+        if (
+          record &&
+          mode === "SUCCEEDED" &&
+          record.approvalState === "PROCESSING"
+        ) {
+          record.approvalState = "COMPLETED";
+          if (record.transactions[0])
+            record.transactions[0].state = "SUCCEEDED";
+        }
         send(200, {
           code: "00",
           desc: "success",
@@ -978,4 +1004,223 @@ test("18-29. Ambiguous 429/500/timeout, empty lookup manual escalation, duplicat
   const settledEvents = published.filter((e) => e.type === "payment.settled");
   assert.equal(settledEvents.length, 1);
   assert.equal(JSON.stringify(settledEvents[0]).includes("0123456789"), false);
+});
+
+test("live-provider hardening: response header signatures, 607, 403, Cloudflare HTML, duplicates, contradictory and REVERSED states", async (t) => {
+  // A. Missing & invalid response header signatures are rejected on payout and balance endpoints
+  for (const scenario of [
+    "missing-sig",
+    "invalid-sig",
+    "code-607",
+    "http-403",
+    "cloudflare-502",
+  ]) {
+    const srv = createServer((req, res) => {
+      if (scenario === "cloudflare-502") {
+        res.writeHead(502, { "content-type": "text/html" });
+        res.end("<html><body>502 Bad Gateway</body></html>");
+        return;
+      }
+      if (scenario === "http-403") {
+        res.writeHead(403, { "content-type": "application/json" });
+        res.end(JSON.stringify({ code: "403", desc: "IP not whitelisted" }));
+        return;
+      }
+      if (scenario === "code-607") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({ code: "607", desc: "Tai khoan dich khong hop le" }),
+        );
+        return;
+      }
+      const data = { balance: 18000, currency: "VND" };
+      const headers = { "content-type": "application/json" };
+      if (scenario === "invalid-sig") {
+        headers["x-signature"] = "0".repeat(64);
+      }
+      res.writeHead(200, headers);
+      res.end(JSON.stringify({ code: "00", desc: "success", data }));
+    });
+    srv.listen(0, "127.0.0.1");
+    await once(srv, "listening");
+    t.after(() => srv.close());
+    const { port } = srv.address();
+    const client = new PayOSClient({
+      baseUrl: `http://127.0.0.1:${port}`,
+      ...TEST_CREDS,
+      timeoutMs: 1000,
+    });
+    if (scenario === "missing-sig") {
+      await assert.rejects(
+        () => client.getAccountBalance(),
+        /PAYOS_MISSING_RESPONSE_SIGNATURE/,
+      );
+    } else if (scenario === "invalid-sig") {
+      await assert.rejects(
+        () => client.getAccountBalance(),
+        /PAYOS_INVALID_RESPONSE_SIGNATURE/,
+      );
+    } else if (scenario === "code-607") {
+      await assert.rejects(
+        () =>
+          client.createPayout(
+            {
+              referenceId: "ref_607",
+              amount: 2000,
+              description: "Test 607",
+              toBin: "970422",
+              toAccountNumber: "0123456789",
+            },
+            "idem-607",
+          ),
+        /PAYOS_ERROR_607/,
+      );
+    } else if (scenario === "http-403") {
+      await assert.rejects(() => client.getAccountBalance(), /PAYOS_HTTP_403/);
+    } else if (scenario === "cloudflare-502") {
+      await assert.rejects(
+        () => client.getAccountBalance(),
+        /PAYOS_CLOUDFLARE_ERROR/,
+      );
+    }
+  }
+
+  // B. Duplicate matching transactions rejected
+  assert.throws(
+    () =>
+      mapPayOSPayoutToInternal(
+        {
+          id: "batch_dup",
+          referenceId: "ref_1",
+          approvalState: "COMPLETED",
+          transactions: [
+            {
+              id: "tx_1",
+              referenceId: "ref_1",
+              amount: 2000,
+              toBin: "970422",
+              toAccountNumber: "0123456789",
+              state: "SUCCEEDED",
+            },
+            {
+              id: "tx_2",
+              referenceId: "ref_1",
+              amount: 2000,
+              toBin: "970422",
+              toAccountNumber: "0123456789",
+              state: "SUCCEEDED",
+            },
+          ],
+        },
+        {
+          referenceId: "ref_1",
+          amountVnd: "2000",
+          toBin: "970422",
+          toAccountNumber: "0123456789",
+        },
+      ),
+    /PAYOS_DUPLICATE_MATCHING_TRANSACTIONS/,
+  );
+
+  // C. Contradictory state (tx SUCCEEDED but approvalState != COMPLETED) stays PROCESSING
+  const contradictory = mapPayOSPayoutToInternal(
+    {
+      id: "batch_contra",
+      referenceId: "ref_contra",
+      approvalState: "PENDING",
+      transactions: [
+        {
+          id: "tx_c",
+          referenceId: "ref_contra",
+          amount: 2000,
+          toBin: "970422",
+          toAccountNumber: "0123456789",
+          state: "SUCCEEDED",
+        },
+      ],
+    },
+    {
+      referenceId: "ref_contra",
+      amountVnd: "2000",
+      toBin: "970422",
+      toAccountNumber: "0123456789",
+    },
+  );
+  assert.equal(contradictory.status, "PROCESSING");
+
+  // D. Approval COMPLETED without transaction stays PROCESSING
+  const noTx = mapPayOSPayoutToInternal(
+    {
+      id: "batch_notx",
+      referenceId: "ref_notx",
+      approvalState: "COMPLETED",
+      transactions: [],
+    },
+    { referenceId: "ref_notx", amountVnd: "2000" },
+  );
+  assert.equal(noTx.status, "PROCESSING");
+
+  // E. REVERSED, CANCELLED, RECEIVED, ON_HOLD, and SUCCEEDED+COMPLETED mappings
+  const baseTx = {
+    id: "tx_m",
+    referenceId: "ref_m",
+    amount: 2000,
+    toBin: "970422",
+    toAccountNumber: "0123456789",
+  };
+  assert.equal(
+    mapPayOSPayoutToInternal(
+      {
+        id: "b1",
+        referenceId: "ref_m",
+        approvalState: "COMPLETED",
+        transactions: [{ ...baseTx, state: "SUCCEEDED" }],
+      },
+      {
+        referenceId: "ref_m",
+        amountVnd: "2000",
+        toBin: "970422",
+        toAccountNumber: "0123456789",
+      },
+    ).status,
+    "SETTLED",
+  );
+  assert.equal(
+    mapPayOSPayoutToInternal(
+      {
+        id: "b2",
+        referenceId: "ref_m",
+        approvalState: "COMPLETED",
+        transactions: [{ ...baseTx, state: "REVERSED" }],
+      },
+      { referenceId: "ref_m", amountVnd: "2000" },
+    ).status,
+    "FAILED",
+  );
+  assert.equal(
+    mapPayOSPayoutToInternal(
+      {
+        id: "b3",
+        referenceId: "ref_m",
+        approvalState: "COMPLETED",
+        transactions: [{ ...baseTx, state: "CANCELLED" }],
+      },
+      { referenceId: "ref_m", amountVnd: "2000" },
+    ).status,
+    "FAILED",
+  );
+  for (const nonTerminal of ["RECEIVED", "PROCESSING", "ON_HOLD"]) {
+    assert.equal(
+      mapPayOSPayoutToInternal(
+        {
+          id: "b4",
+          referenceId: "ref_m",
+          approvalState: "COMPLETED",
+          transactions: [{ ...baseTx, state: nonTerminal }],
+        },
+        { referenceId: "ref_m", amountVnd: "2000" },
+      ).status,
+      "PROCESSING",
+    );
+  }
 });

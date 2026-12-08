@@ -2,6 +2,7 @@ import {
   BadGatewayException,
   GatewayTimeoutException,
   HttpException,
+  NotFoundException,
   ServiceUnavailableException,
 } from "@nestjs/common";
 import { signPayOSData, verifyPayOSSignature } from "./payos-signature";
@@ -162,7 +163,7 @@ export function payosConfigFromEnv(
     apiKey,
     checksumKey,
     timeoutMs: timeoutRaw,
-    requireResponseSignature: env.PAYOS_REQUIRE_RESPONSE_SIGNATURE === "true",
+    requireResponseSignature: env.PAYOS_REQUIRE_RESPONSE_SIGNATURE !== "false",
   };
 }
 
@@ -200,6 +201,7 @@ export class PayOSClient {
         "x-signature": signature,
         "x-idempotency-key": idempotencyKey,
       },
+      requireResponseSignature: true,
     });
     return this.checkedPayoutRecord(data);
   }
@@ -208,6 +210,7 @@ export class PayOSClient {
     const data = await this.send<PayOSPayoutRecord>(
       "GET",
       `/v1/payouts/${encodeURIComponent(payoutId)}`,
+      { requireResponseSignature: true },
     );
     return this.checkedPayoutRecord(data);
   }
@@ -218,23 +221,28 @@ export class PayOSClient {
     const data = await this.send<{ payouts?: unknown }>(
       "GET",
       `/v1/payouts?referenceId=${encodeURIComponent(referenceId)}&limit=10&offset=0`,
+      { requireResponseSignature: true },
     );
     if (!data || typeof data !== "object" || !Array.isArray(data.payouts)) {
       throw new BadGatewayException("PAYOS_INVALID_RESPONSE");
     }
-    const exact = data.payouts.find(
+    const matches = data.payouts.filter(
       (item): item is PayOSPayoutRecord =>
         Boolean(item) &&
         typeof item === "object" &&
         (item as { referenceId?: unknown }).referenceId === referenceId,
     );
-    return exact ? this.checkedPayoutRecord(exact) : null;
+    if (matches.length > 1) {
+      throw new BadGatewayException("PAYOS_DUPLICATE_MATCHING_PAYOUTS");
+    }
+    return matches[0] ? this.checkedPayoutRecord(matches[0]) : null;
   }
 
   async getAccountBalance(): Promise<PayOSAccountBalance> {
     const data = await this.send<PayOSAccountBalance>(
       "GET",
       "/v1/payouts-account/balance",
+      { requireResponseSignature: true },
     );
     if (
       !data ||
@@ -301,6 +309,7 @@ export class PayOSClient {
     options: {
       body?: Record<string, unknown>;
       headers?: Record<string, string>;
+      requireResponseSignature?: boolean;
     } = {},
   ): Promise<T> {
     if (!this.breaker.allow()) {
@@ -329,31 +338,47 @@ export class PayOSClient {
         this.breaker.failure();
         throw new ServiceUnavailableException("PAYOS_RATE_LIMITED");
       }
-      if (response.status >= 500) {
-        this.breaker.failure();
-        throw new BadGatewayException(`PAYOS_UPSTREAM_${response.status}`);
+
+      const rawText = await response.text();
+      let json:
+        | {
+            code?: unknown;
+            desc?: unknown;
+            data?: unknown;
+            signature?: unknown;
+          }
+        | undefined;
+      try {
+        json = JSON.parse(rawText) as typeof json;
+      } catch {
+        json = undefined;
       }
 
-      let json: {
-        code?: unknown;
-        desc?: unknown;
-        data?: unknown;
-        signature?: unknown;
-      };
-      try {
-        json = (await response.json()) as typeof json;
-      } catch {
+      if (response.status >= 500) {
         this.breaker.failure();
-        throw new BadGatewayException("PAYOS_INVALID_JSON");
+        throw new BadGatewayException(
+          json ? `PAYOS_UPSTREAM_${response.status}` : "PAYOS_CLOUDFLARE_ERROR",
+        );
       }
 
       if (!response.ok) {
         this.breaker.success();
+        if (response.status === 404) {
+          throw new NotFoundException("PAYOS_HTTP_404");
+        }
+        if (response.status === 401 || response.status === 403) {
+          throw new BadGatewayException(`PAYOS_HTTP_${response.status}`);
+        }
         throw new BadGatewayException(
-          typeof json.code === "string"
+          json && typeof json.code === "string"
             ? `PAYOS_ERROR_${json.code}`
             : `PAYOS_HTTP_${response.status}`,
         );
+      }
+
+      if (!json || typeof json !== "object") {
+        this.breaker.failure();
+        throw new BadGatewayException("PAYOS_INVALID_JSON");
       }
 
       if (json.code !== "00") {
@@ -365,16 +390,27 @@ export class PayOSClient {
         );
       }
 
-      if (
-        (json.signature !== undefined ||
-          this.config.requireResponseSignature) &&
-        json.data &&
-        typeof json.data === "object" &&
-        !Array.isArray(json.data)
-      ) {
+      const mustVerifySignature =
+        Boolean(options.requireResponseSignature) &&
+        this.config.requireResponseSignature !== false;
+      const headerSignature = response.headers.get("x-signature");
+
+      if (mustVerifySignature || headerSignature !== null) {
+        if (!headerSignature) {
+          this.breaker.failure();
+          throw new BadGatewayException("PAYOS_MISSING_RESPONSE_SIGNATURE");
+        }
+        if (
+          !json.data ||
+          typeof json.data !== "object" ||
+          Array.isArray(json.data)
+        ) {
+          this.breaker.failure();
+          throw new BadGatewayException("PAYOS_INVALID_RESPONSE");
+        }
         const valid = verifyPayOSSignature(
           json.data as Record<string, unknown>,
-          json.signature,
+          headerSignature,
           this.config.checksumKey,
         );
         if (!valid) {

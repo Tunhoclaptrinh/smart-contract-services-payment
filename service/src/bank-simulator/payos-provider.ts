@@ -34,9 +34,13 @@ export function mapPayOSPayoutToInternal(
     throw new BadGatewayException("PAYOS_REFERENCE_MISMATCH");
   }
   const approvalState = payout.approvalState;
-  const matchingTx = payout.transactions.find(
+  const matchingTxs = payout.transactions.filter(
     (tx) => tx.referenceId === expected.referenceId,
   );
+  if (matchingTxs.length > 1) {
+    throw new BadGatewayException("PAYOS_DUPLICATE_MATCHING_TRANSACTIONS");
+  }
+  const matchingTx = matchingTxs[0];
   if (!matchingTx) {
     if (
       approvalState === "FAILED" ||
@@ -63,6 +67,8 @@ export function mapPayOSPayoutToInternal(
   }
 
   if (
+    typeof matchingTx.id !== "string" ||
+    !matchingTx.id ||
     String(matchingTx.amount) !== expected.amountVnd ||
     (expected.toBin && matchingTx.toBin !== expected.toBin) ||
     (expected.toAccountNumber &&
@@ -80,18 +86,27 @@ export function mapPayOSPayoutToInternal(
     providerReference: matchingTx.reference ?? matchingTx.id,
   };
 
-  if (
-    txState === "FAILED" ||
+  const approvalTerminalFailure =
     approvalState === "FAILED" ||
     approvalState === "CANCELLED" ||
-    approvalState === "REJECTED"
+    approvalState === "REJECTED";
+
+  // Contradictory states: transaction SUCCEEDED while approval is not COMPLETED.
+  if (txState === "SUCCEEDED" && approvalState !== "COMPLETED") {
+    return { ...base, status: "PROCESSING" };
+  }
+  if (txState === "SUCCEEDED" && approvalState === "COMPLETED") {
+    return { ...base, status: "SETTLED" };
+  }
+  if (
+    txState === "FAILED" ||
+    txState === "CANCELLED" ||
+    txState === "REVERSED" ||
+    approvalTerminalFailure
   ) {
     return { ...base, status: "FAILED" };
   }
-  if (txState === "SUCCEEDED") {
-    return { ...base, status: "SETTLED" };
-  }
-  // PROCESSING, DRAFTING, or any unknown/ambiguous state remains non-terminal.
+  // RECEIVED, PROCESSING, ON_HOLD, or unknown states remain non-terminal.
   return { ...base, status: "PROCESSING" };
 }
 

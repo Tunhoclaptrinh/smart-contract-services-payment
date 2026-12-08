@@ -3,6 +3,20 @@
 Thay đổi của service này; mới nhất ở trên. `CHANGELOG.md` ở gốc repo là của phần nền (kéo từ repo
 cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 
+## 2026-12-08 — Phase 2.18 (Hardening): Live Provider SDK Comparison & Signature Verification
+
+- Sửa `PayOSClient` kiểm tra chữ ký phản hồi qua HTTP header `x-signature` trên `data` (khớp
+  `@payos/node`, thay vì đọc `json.signature`), bắt buộc có chữ ký hợp lệ cho các endpoint payout
+  và balance (`PAYOS_MISSING_RESPONSE_SIGNATURE`, `PAYOS_INVALID_RESPONSE_SIGNATURE`).
+- Phân tách rõ lỗi HTTP/transport (401, 403 IP whitelist, 404, 429, 5xx / Cloudflare HTML) và lỗi
+  nghiệp vụ HTTP 200 (vd `code: "607"` -> `PAYOS_ERROR_607`, không coi HTTP 200 là chi thành công).
+- Củng cố `mapPayOSPayoutToInternal`: phát hiện trùng `referenceId` (`PAYOS_DUPLICATE_MATCHING_TRANSACTIONS`
+  / `PAYOS_DUPLICATE_MATCHING_PAYOUTS`), chỉ ánh xạ `SETTLED` khi `approvalState === "COMPLETED"`
+  và `transactions[].state === "SUCCEEDED"`, giữ `PROCESSING` khi trạng thái mâu thuẫn, xử lý tường
+  minh `RECEIVED`, `PROCESSING`, `ON_HOLD`, `CANCELLED`, `REVERSED`, `FAILED`.
+- Thêm script kiểm chứng read-only `service/scripts/verify-payos-readonly.mjs` (không gọi `createPayout`,
+  giữ `LIVE_PAYOUT_ENABLED=false`) và mở rộng `service/test/payos-integration.test.mjs`.
+
 ## 2026-12-08 — Phase 2.18: Real Bank Provider Integration (payOS Payout API v1)
 
 - Tích hợp `PayOSBankProvider`, `PayOSClient` và ký HMAC-SHA256 (`payos-signature.ts`) cho payOS

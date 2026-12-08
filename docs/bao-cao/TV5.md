@@ -520,3 +520,17 @@ và tenant isolation.
   kiểm thử với môi trường payOS thật. Quy trình kiểm thử live có kiểm soát sau này: cấp credentials
   qua secret manager, nối `BeneficiaryDirectory` thật, đặt `LIVE_PAYOUT_MAX_AMOUNT_VND` nhỏ, bật
   `LIVE_PAYOUT_ENABLED=true` và `BANK_PROVIDER=PAYOS` trên môi trường staging riêng với một lệnh thử.
+
+### Đối chiếu Live Provider & Hardening (Phase 2.18)
+- **A. Kết quả kiểm thử độc lập bằng `@payos/node` SDK (chủ dự án thực hiện)**:
+  - Payout thật 2,000 VND (`batch_4d2ea0da5f684c1f963b20e0bd4b0d0a`, reference `tv5_1796732871297`):
+    `approvalState: COMPLETED`, `transactionState: SUCCEEDED`, số dư 20,000 VND -> 18,000 VND, lookup read-only thành công.
+  - Lỗi nghiệp vụ HTTP 200 `code: "607"` (*Tai khoan dich khong hop le*) bị từ chối và không làm thay đổi số dư; HTTP 403 do IP whitelist cũ được khắc phục sau khi cập nhật IP whitelist.
+- **B. Nâng cấp Adapter (`PayOSClient`, `PayOSBankProvider`)**:
+  - Xác minh chữ ký phản hồi qua HTTP header `x-signature` trên `data` (khớp `@payos/node`), từ chối thiếu/sai chữ ký.
+  - Phân tách rõ HTTP 200 `code: "607"`, HTTP 401/403/404, 429, 5xx / Cloudflare HTML và timeout.
+  - Phát hiện trùng `referenceId`, giữ non-terminal khi trạng thái mâu thuẫn (`tx=SUCCEEDED` nhưng `approval!=COMPLETED`) hoặc `approvalState=COMPLETED` chưa có giao dịch, xử lý `RECEIVED`/`PROCESSING`/`ON_HOLD`/`CANCELLED`/`REVERSED`/`FAILED`.
+- **C. Kiểm chứng read-only qua Custom Adapter (`service/scripts/verify-payos-readonly.mjs`)**:
+  - Trạng thái: **NOT RUN** trong phiên agent (chưa có credentials thật trong biến môi trường). Chủ dự án chạy thủ công với `LIVE_PAYOUT_ENABLED=false` và biến môi trường local.
+- **D. Các điều kiện còn lại trước Live E2E đầy đủ**:
+  - Chạy `service/scripts/verify-payos-readonly.mjs` với credentials thật; nối `BeneficiaryDirectory` thật từ Contract/Identity; và gán/ràng buộc quyền sở hữu kênh chi (`funding-channel ownership`) cho từng tổ chức.
