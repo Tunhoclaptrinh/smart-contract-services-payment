@@ -68,7 +68,7 @@ function transferState(value: unknown): BankTransfer {
   return transfer as unknown as BankTransfer;
 }
 
-/** Standalone integration wrapper. PaymentOrdersService does not import or use this client. */
+/** HTTP boundary for the local bank simulator. POST retries are coordinated by Payment. */
 export class BankClient {
   constructor(
     private readonly client = new ServiceClient(
@@ -94,6 +94,7 @@ export class BankClient {
     const result = await this.client.post<unknown>("/transfers", {
       body: { orderId: request.orderId, amountVnd: request.amountVnd },
       idempotencyKey: request.idempotencyKey,
+      retries: 0,
     });
     return transferResponse(result);
   }

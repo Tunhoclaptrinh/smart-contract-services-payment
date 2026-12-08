@@ -21,8 +21,8 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | Tệp | Làm gì |
 | --- | --- |
 | `main.ts` | Khởi động: `startPaymentService()` |
-| `app.ts` | Module của service (controller, provider, guard) và `bootstrapService`; nhận nguồn mốc được chi để test thay |
-| `storage.ts` | Index duy nhất cho một Order và một reservation còn hiệu lực trên mỗi mốc trong PostgreSQL; chỉ nhận `file` (dev, test) và `postgres` |
+| `app.ts` | Module của service (controller, provider, guard) và `bootstrapService`; nhận nguồn mốc, BankClient và resolver người nhận để test thay |
+| `storage.ts` | Index duy nhất cho Order, reservation đang hiệu lực và bank transfer theo order/key trong PostgreSQL; chỉ nhận `file` (dev, test) và `postgres` |
 | `payment-orders/milestone-id.ts` | Quy tắc `milestoneId`: không rỗng, không khoảng trắng đầu cuối, tối đa 2000 byte, không NUL hay surrogate lẻ |
 | `payment-orders/payment-order.ts` | Kiểu lệnh chi, trạng thái, `isPayableDecision` (BR-B10), phần lộ ra ngoài |
 | `payment-orders/payable-milestone-source.ts` | Ghép Execution/Members/Decision thành snapshot; `prepare` yêu cầu evaluation pin, `verifyPinned` đọc lại đúng evaluation trước khi commit; giữ nguồn Unavailable để kiểm thử |
@@ -33,7 +33,11 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | `payment-orders/reservation-intent.ts` | Bản ghi durable của reservation và các trạng thái saga, chỉ lưu hash Idempotency-Key |
 | `bank-simulator/main.ts` | Entrypoint độc lập cho ngân hàng giả lập; chỉ bind loopback, không thuộc Nest Payment hoặc gateway |
 | `bank-simulator/bank-simulator.ts` | HTTP simulator, idempotency, delayed result, seeded outcome và metrics cục bộ |
-| `bank-simulator/bank-client.ts` | Wrapper ServiceClient cho F2; timeout/retry/breaker/bulkhead; chưa được PaymentOrdersService sử dụng |
+| `bank-simulator/bank-client.ts` | HTTP client cho simulator; POST không tự retry, GET tra cứu, timeout, breaker và bulkhead |
+| `bank-simulator/transfer-intent.ts` | Collection và trạng thái riêng của ngân hàng: PENDING, PROCESSING, SETTLED, FAILED |
+| `bank-simulator/settlement-recipients.ts` | Chọn người nhận từ Finance Approver đã xác thực; kiểm metadata, không đọc danh sách từ caller hoặc toàn bộ members |
+| `bank-simulator/bank-transfers.service.ts` | Gửi lệnh sau S4 CONFIRMED, lưu intent/key, đối soát sau timeout, audit và outbox terminal |
+| `bank-simulator/bank-transfers.controller.ts` | API gửi, xem, lịch sử, retry và reconcile cho Finance Approver bên mua |
 | `payment-orders/payment-orders.service.ts` | Saga reservation → Order/audit/outbox atomic → confirmation; cancellation khi commit thất bại, reconcile khi kết quả HTTP chưa rõ |
 | `payment-orders/payment-orders.controller.ts` | Route `/payment-orders` và `/{id}/reconcile`, quyền `payments:transfer`, idempotency theo tổ chức |
 | `payment-orders/idempotency.ts` | `Idempotency-Key` trên `IdempotencyStore` của chassis: khoá gắn với (tổ chức, người gọi) từ token; chỉ trả lại khi người gọi còn đọc được lệnh |
@@ -49,6 +53,8 @@ sequenceDiagram
   participant P as Payment
   participant E as Execution
   participant D as Decision
+  participant B as Bank Simulator
+  participant A as Audit
   P->>E: GET /milestones/{id} (token, requestId)
   P->>E: GET /executions/{contractId}
   P->>E: GET /milestones/{id}/payment-eligibility
@@ -66,6 +72,13 @@ sequenceDiagram
       P->>P: Ghi Order + audit + outbox cùng transaction
       P->>E: PUT confirmation (X-Payment-Key)
       P->>P: Lưu CONFIRMED hoặc CONFIRMATION_PENDING
+      opt Finance Approver chủ động gửi tiền sau CONFIRMED
+        P->>P: Lưu bank transfer intent PENDING và key cố định
+        P->>B: POST /transfers (Bank Simulator)
+        P->>P: Cập nhật PROCESSING/SETTLED/FAILED + audit/outbox
+        P-->>A: payment.settled/failed qua outbox + RabbitMQ nếu terminal
+        P->>B: GET /transfers/by-idempotency-key/{key} khi cần đối soát
+      end
     end
   end
 ```
@@ -79,6 +92,7 @@ Chỉ service này ghi các bảng (collection) dưới đây; service khác h�
 | payments | Lệnh chi: `organizationId` (bên mua), `createdBy`, `members`, `contractId`, `milestoneId`, `amountVnd` (chuỗi đồng), `decision {evaluationId, decision, decisionSha256}`, `status`, `idempotency.keySha256` | **không**, cố ý: khai báo sẽ mở CRUD chung (sửa, xoá) trên lệnh chi |
 | idempotency-keys, outbox | Của chassis | không |
 | payment-reservation-intents | Reservation ID, nguồn quyết định, hash khóa idempotency, trạng thái, Order ID và thời gian; PostgreSQL giữ duy nhất intent chưa CANCELLED trên mỗi mốc | không |
+| bank-transfer-intents | Một bank instruction cho mỗi Order, key cố định, transferId, amountVnd, status, attempts, reference, error, lịch sử, lease gửi và recipientIds cố định lúc gửi; PostgreSQL unique theo Order và key | không, tránh mở CRUD chung |
 
 Quyền theo bản ghi: `isRecordVisible("payments", "transfer", …)`, tức `payments:transfer` phạm vi
 `org` theo `organizationId`. `members` được lưu nhưng chưa mở quyền đọc cho ai (chưa có quyền đọc
@@ -93,14 +107,17 @@ Chi tiết ở `service/openapi.yaml`. Mỗi endpoint có ít nhất một lỗi
 | `POST /payment-orders` (`Idempotency-Key`) | `payments:transfer`, bên mua | 409 `MILESTONE_NOT_ELIGIBLE`, `DECISION_NOT_PAYABLE`, `ORDER_EXISTS`, `RESERVATION_IN_PROGRESS`; 422 `IDEMPOTENCY_KEY_REUSED`; 403; 502/503/504 upstream | S4 saga; đã kiểm HTTP stand-in |
 | `GET /payment-orders?status=&milestoneId=&page=&limit=`, `GET /payment-orders/{id}` | `payments:transfer`, bên mua | 404 `RECORD_NOT_FOUND`; 403 | làm |
 | `POST /payment-orders/{id}/reconcile` | `payments:transfer`, bên mua | 404 `RECORD_NOT_FOUND`; 409 `RESERVATION_STATE_CONFLICT`; 502/503/504 upstream | Xác nhận lại reservation của Order đã commit; không tạo Order/event mới |
+| `POST /payment-orders/{orderId}/bank-transfers` | Finance Approver bên mua, `payments:transfer` | 409 `ORDER_NOT_CONFIRMED`, `TRANSFER_EXISTS`, `NO_NOTIFICATION_RECIPIENTS`; 503 `RECIPIENT_METADATA_MISSING`; 403/404; 502/503/504 bank | Gửi rõ ràng đúng một intent |
+| `GET /payment-orders/{orderId}/bank-transfers`, `GET .../history` | Finance Approver bên mua, `payments:transfer` | 404 `TRANSFER_NOT_FOUND`; 403 | Trạng thái lưu và lịch sử |
+| `POST /payment-orders/{orderId}/bank-transfers/reconcile`, `POST .../retry` | Finance Approver bên mua, `payments:transfer` | 409 `TRANSFER_FINAL`, `TRANSFER_IN_PROGRESS`; 404; 502/503/504 bank | GET theo key trước khi gửi lại cùng key/body |
 | `POST /payment-orders/{id}/approval` | phê duyệt tài chính | 409 `ALREADY_APPROVED`; 403 | chưa làm |
 | `POST /payment-orders/{id}/retry` | phê duyệt tài chính | 409 `ALREADY_SETTLED` | chưa làm |
 | `POST /bank-callbacks` | ngân hàng (chữ ký HMAC) | 401 | chưa làm |
 
-## Bank simulator độc lập (F2 preparation)
+## Bank Simulator local
 
-Đây là tiến trình thử nghiệm riêng, không phải endpoint Payment, không có gateway route và không
-được gọi từ PaymentOrdersService. Tiến trình chỉ bind `127.0.0.1`; trạng thái lưu trong memory của
+Đây là tiến trình thử nghiệm riêng, không phải endpoint Payment và không có gateway route.
+BankTransfersService gọi qua BankClient sau hành động Finance Approver. Tiến trình chỉ bind `127.0.0.1`; trạng thái lưu trong memory của
 tiến trình và mất khi tiến trình dừng.
 
 | Phương thức, đường dẫn của tiến trình simulator | Kết quả |
@@ -116,18 +133,23 @@ Khởi động riêng sau khi build bằng `node service/dist/bank-simulator/mai
 `node service/integration/f2-harness.mjs`. Harness tạo các báo cáo `f2-results/metrics.json` và
 `f2-results/metrics.md`.
 
-BankClient dùng ServiceClient với timeout 3000 ms, retries 2, breaker 5 lỗi/10 giây/mở 10 giây và
-bulkhead 5 request. POST chuyển cùng `Idempotency-Key` qua retry. Đây chỉ là kiểm chứng simulator/
-chassis; không triển khai S4, không tạo PaymentOrder và không phát sự kiện settlement.
+BankClient dùng ServiceClient với timeout 3000 ms, breaker 5 lỗi/10 giây/mở 10 giây và bulkhead 5
+request. GET tra cứu có retry theo cấu hình; POST đặt retries=0, do Payment điều phối sau GET.
+Simulator giữ dữ liệu trong memory; restart simulator làm mất trạng thái ngân hàng giả lập.
 
 ## Sự kiện
 
 | Phát | Nhận |
 | --- | --- |
 | `payment.order_created` `{ orderId, milestoneId, amountVnd }` (danh mục không yêu cầu `recipientIds`) | — |
+| `payment.settled` `{ orderId, milestoneId, amountVnd, recipientIds }` | Execution, Audit (đã kiểm Audit consumer qua RabbitMQ local) |
+| `payment.failed` `{ orderId, milestoneId, reason, recipientIds }` | Execution, Audit (đã kiểm Audit consumer qua RabbitMQ local) |
 
-Chưa phát: `payment.settled`, `payment.failed` (cần `recipientIds`; chờ ngân hàng và đối soát).
-Danh mục `events.json` không có sự kiện "duyệt lệnh chi".
+Terminal event chỉ phát một lần khi chuyển trạng thái trong cùng PostgreSQL transaction với transfer
+record và audit. `recipientIds` lấy từ Finance Approver đã xác thực tại lúc gửi, được cố định trong
+transfer intent; không đưa vào facts hoặc decision hash và không lấy toàn bộ members. Audit tạo
+notification theo event UUID + user ID, consumer deduplicate theo event UUID. Danh mục `events.json`
+không có sự kiện "duyệt lệnh chi".
 
 ## Nguồn CodeCash
 
@@ -136,7 +158,7 @@ Tệp trong `../codecash` chuyển vào service này (xem `docs/DOI_CHIEU_CODECA
 | Tệp cũ | Sang | Trạng thái |
 | --- | --- | --- |
 | `apps/api/src/domain/actions/payments.ts` (`transferToAccounting`) | `payment-orders/` | một phần: chỉ quyết định trả tiền, đúng tổ chức bên mua, một lệnh mỗi mốc |
-| `apps/api/src/payment-gateway.ts` | ngân hàng mô phỏng | chưa |
+| `apps/api/src/payment-gateway.ts` | BankClient và simulator | đã chuyển nguyên tắc stable idempotency key; không lấy giả lập nhận ngay hoặc lãi chậm trả cũ |
 
 ## Rà soát nghiệp vụ
 
@@ -157,6 +179,8 @@ Chỗ mã cũ lệch, thiếu so với `../codecash/docs/NGHIEP_VU.md` và thi�
 | Quyết định trả tiền với số tiền `"0"` | Chưa có quy tắc nên chưa chặn; **chờ quyết định** |
 | `milestoneId` được coi là duy nhất toàn hệ (request chỉ gửi `milestoneId`) | **Chờ TV4 xác nhận** |
 | `PENALTY_CAP_EXCEEDS_LEGAL_LIMIT` | Phát sinh khi soạn hợp đồng (contract); payment không tự phát, mã của service khác đi qua nguyên vẹn |
+| CodeCash cho gửi lại delivery FAILED | Simulator khóa kết quả theo cùng idempotency key; gửi lại một kết quả FAILED không tạo giao dịch mới. Phase 2.15 chỉ retry trạng thái chưa rõ (PENDING/PROCESSING), giữ key và body; FAILED là terminal. Không tự cấp key mới để né kết quả. |
+| CodeCash có cổng giả lập xác nhận ngay khi thiếu URL | Payment chỉ gọi Bank Simulator local sau hành động của Finance Approver; không tự coi đã nhận hoặc đã chi nếu không gọi HTTP. |
 
 ## Cải tiến so với CodeCash
 
@@ -166,6 +190,8 @@ Những gì làm khác hoặc tốt hơn bản cũ, và vì sao (dùng cho báo 
 - Tiền là chuỗi đồng nguyên, lưu đúng như decision trả, không đổi đơn vị, không làm tròn.
 - Lệnh, nhật ký và sự kiện ghi trong cùng một giao dịch (outbox).
 - `Idempotency-Key` cho yêu cầu tạo lệnh.
+- Bank instruction giữ key và payload không đổi qua retry, tra cứu trước khi gửi lại sau timeout;
+  trạng thái ngân hàng tách khỏi reservation S4 và PaymentOrder để giữ tương thích API.
 
 ## Phase 2.4 — Hợp đồng TV4 xác nhận ngày 03/12/2026
 
@@ -316,3 +342,37 @@ Kết quả runtime và các giới hạn stack local nằm ở docs/bao-cao/TV5
 - Đã kiểm bằng HTTP stand-in cho Execution S4 và Decision. Chưa E2E với Execution deployment thật,
   chưa tích hợp Bank Simulator hoặc `payment.settled`/`payment.failed`; frontend và
   `MILESTONE_ID_VERIFIED` giữ nguyên.
+
+## Phase 2.15 — Bank Integration
+
+- Finance Approver bên mua phải gọi `POST /payment-orders/{orderId}/bank-transfers` rõ ràng.
+  Payment đòi reservation S4 của Order đã `CONFIRMED`; không tự gửi ngay khi tạo Order.
+- Transfer intent được lưu trước HTTP POST với key `payment:<orderId>` và amountVnd lấy từ Order.
+  Một Order chỉ có một intent. `PENDING` là chưa biết kết quả, `PROCESSING` là ngân hàng đã nhận,
+  `SETTLED`/`FAILED` là kết quả cuối. PaymentOrder schema/status và S4 reservation không đổi.
+- Timeout, ngắt kết nối hay restart Payment không chứng minh ngân hàng chưa nhận. Reconcile GET
+  `/transfers/by-idempotency-key/{key}`; chỉ khi 404 mới POST lại đúng key/body. Lượt gửi đang chạy
+  có lease 10 giây để tránh concurrent POST; terminal state không retry. Simulator là tiến trình
+  thử nghiệm local, state mất nếu chính simulator restart.
+- Audit ghi người gửi, Order, số tiền, trạng thái và số lần thử qua bản ghi transfer cùng hash chain.
+  Outbox `payment.settled`/`payment.failed` theo danh mục sự kiện, ghi atomically khi chuyển terminal,
+  không phát lại cho replay. Đã kiểm API Payment với simulator thật và stand-in cho timeout chưa nhận;
+  chưa E2E với Execution deployment hoặc consumer event, không dùng ngân hàng thật.
+
+## Phase 2.16 — Settlement Events & Notification
+
+- Envelope v1 và payload giữ nguyên `packages/contracts/events.json`: settled gồm
+  `{orderId,milestoneId,amountVnd,recipientIds}`; failed gồm
+  `{orderId,milestoneId,reason,recipientIds}`. PROCESSING không phát terminal event.
+- `AuthenticatedApproverRecipients` lấy `actor.id` từ JWT đã xác thực sau khi kiểm role
+  `FINANCE_APPROVER`, quyền `payments:transfer` và buyer organization. Danh sách cố định trong
+  transfer intent trước HTTP POST ngân hàng. Source interface cho phép test adapter xác định;
+  adapter test không phải nguồn production. Không nhận recipientIds từ body và không suy ID từ org.
+- Intent cũ Phase 2.15 chưa có recipientIds được backfill từ actorId của lần dispatch đã lưu trong
+  lịch sử (actor này đã qua guard). Nếu không có actorId, không chuyển terminal hoặc phát event;
+  trả `RECIPIENT_METADATA_MISSING` để sửa metadata. Danh sách rỗng bị từ chối trước khi gửi ngân hàng.
+- Cập nhật transfer, audit metadata và enqueue event trong cùng PostgreSQL transaction. Relay dùng
+  UUID đã lưu trong outbox; restart/replay không sinh event mới. Đã kiểm bằng PostgreSQL và RabbitMQ
+  local với chính AuditService đọc từ checkout sibling: A có trong recipientIds nhận mỗi loại đúng
+  một notification, B ngoài danh sách nhận 0; gửi lại cùng UUID không tạo bản thứ hai.
+- Chưa E2E với Execution deployment thật hoặc consumer Execution; chưa production-ready.
