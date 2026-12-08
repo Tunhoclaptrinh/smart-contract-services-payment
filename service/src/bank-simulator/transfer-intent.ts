@@ -29,4 +29,6 @@ export interface TransferIntent extends RecordEntity {
   error: string | null;
   history: TransferAttempt[];
   inFlightUntil?: number;
+  /** Frozen when the authenticated finance approver sends the bank instruction. */
+  recipientIds?: string[];
 }

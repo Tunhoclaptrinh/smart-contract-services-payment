@@ -11,6 +11,7 @@ import {
   BaseService,
   enqueue,
   newEvent,
+  notifyData,
   Repository,
   type Actor,
 } from "@sc/nest-common";
@@ -25,6 +26,10 @@ import {
 } from "../payment-orders/payment-order";
 import { BankClient, type BankTransferResponse } from "./bank-client";
 import {
+  checkedRecipients,
+  SettlementRecipients,
+} from "./settlement-recipients";
+import {
   BANK_TRANSFER_INTENTS,
   type BankTransferStatus,
   type TransferIntent,
@@ -36,7 +41,7 @@ type BankResult = Pick<
 >;
 export type TransferView = Omit<
   TransferIntent,
-  "idempotencyKey" | "inFlightUntil"
+  "idempotencyKey" | "inFlightUntil" | "recipientIds"
 >;
 
 @Injectable()
@@ -45,10 +50,17 @@ export class BankTransfersService {
     @Inject(Repository) private readonly repo: Repository,
     @Inject(BaseService) private readonly base: BaseService,
     @Inject(BankClient) private readonly bank: BankClient,
+    @Inject(SettlementRecipients)
+    private readonly recipients: SettlementRecipients,
   ) {}
 
   private view(row: TransferIntent): TransferView {
-    const { idempotencyKey: _key, inFlightUntil: _lease, ...visible } = row;
+    const {
+      idempotencyKey: _key,
+      inFlightUntil: _lease,
+      recipientIds: _recipients,
+      ...visible
+    } = row;
     return visible;
   }
 
@@ -80,6 +92,9 @@ export class BankTransfersService {
   async send(orderId: string, actor: Actor): Promise<TransferView> {
     const order = await this.order(orderId, actor);
     await this.confirmed(orderId);
+    const recipientIds = checkedRecipients(
+      await this.recipients.resolve(actor),
+    );
     const now = new Date().toISOString();
     const fresh: TransferIntent = {
       id: randomUUID(),
@@ -96,6 +111,7 @@ export class BankTransfersService {
       reference: null,
       error: null,
       history: [],
+      recipientIds,
     };
     try {
       await this.repo.transact(
@@ -269,6 +285,19 @@ export class BankTransfersService {
         if (row.status === "SETTLED" || row.status === "FAILED")
           return this.view(row);
         const terminal = status === "SETTLED" || status === "FAILED";
+        // Older intents predate recipient storage. Their dispatch actor was authenticated and
+        // recorded before the bank call; never use contract members or the reconciler's identity.
+        const recipientIds = terminal
+          ? checkedRecipients(
+              row.recipientIds === undefined
+                ? row.history[0]?.actorId
+                  ? [row.history[0].actorId]
+                  : undefined
+                : row.recipientIds,
+            )
+          : [];
+        if (terminal && row.recipientIds === undefined)
+          row.recipientIds = recipientIds;
         row.status = status;
         row.transferId = remote.transferId;
         row.reference = remote.transferId;
@@ -289,9 +318,6 @@ export class BankTransfersService {
         row.version++;
         row.updatedAt = new Date().toISOString();
         if (terminal) {
-          const recipientIds = [
-            ...new Set(order.members.map((member) => member.userId)),
-          ];
           enqueue(
             tables,
             newEvent({
@@ -302,18 +328,16 @@ export class BankTransfersService {
               actor,
               data:
                 status === "SETTLED"
-                  ? {
+                  ? notifyData(recipientIds, {
                       orderId: order.id,
                       milestoneId: order.milestoneId,
                       amountVnd: order.amountVnd,
-                      recipientIds,
-                    }
-                  : {
+                    })
+                  : notifyData(recipientIds, {
                       orderId: order.id,
                       milestoneId: order.milestoneId,
                       reason: "BANK_FAILED",
-                      recipientIds,
-                    },
+                    }),
             }),
           );
         }
