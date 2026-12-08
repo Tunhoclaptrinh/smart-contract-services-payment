@@ -138,5 +138,7 @@ export async function serve(source, bank, recipients) {
       body: { milestoneId },
       ...options,
     });
-  return { app, base, call, create, close: () => app.close() };
+  // Tests close the app twice (inline and in cleanup); a Postgres pool may only be ended once.
+  let closing;
+  return { app, base, call, create, close: () => (closing ??= app.close()) };
 }

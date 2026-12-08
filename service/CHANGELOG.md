@@ -3,6 +3,21 @@
 Thay đổi của service này; mới nhất ở trên. `CHANGELOG.md` ở gốc repo là của phần nền (kéo từ repo
 cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 
+## 2026-12-08 — Phase 2.17: Payment Recovery & Durability
+
+- Thêm `PostgresBankSimulatorRepository` (schema riêng `bank_simulator`, unique constraint trên
+  `idempotency_key` và `order_id`, giữ giao dịch qua restart, từ chối trùng key khác body, không
+  fallback sang memory khi PostgreSQL lỗi) và giữ `MemoryBankSimulatorRepository` cho unit test.
+- Tách `BankProvider` abstraction (`SimulatorBankProvider`, mặc định `BANK_PROVIDER=SIMULATOR` và
+  `LIVE_PAYOUT_ENABLED=false`), khóa `provider` trên `TransferIntent` và chuẩn bị điểm mở rộng cho
+  `PayOSBankProvider` ở Phase 2.18 (không viết adapter payOS hay kết nối ngân hàng thật).
+- Thêm `PaymentRecoveryWorker` với persistent recovery state, exponential backoff, retry có giới
+  hạn, lease lock chống worker trùng, phục hồi stale lock sau restart, tra cứu trước khi gửi lại và
+  chuyển `MANUAL_RECONCILIATION_REQUIRED` khi hết retry (không tự đánh dấu `FAILED`, không lưu JWT).
+- Bổ sung bộ test crash recovery, PostgreSQL rollback, RabbitMQ disconnect, OutboxRelay restart,
+  concurrent reconciliation/transfer, stale lock, terminal replay, notification dedup và tenant
+  isolation.
+
 ## 2026-12-08 — Phase 2.16: settlement events và notification
 
 - Cố định recipientIds của Finance Approver đã xác thực trong transfer intent lúc gửi; không lấy

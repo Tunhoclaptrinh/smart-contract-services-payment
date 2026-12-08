@@ -454,3 +454,46 @@ S4 hoặc đối soát kết quả chưa rõ. Không bật flag, không giả th
 Yêu cầu TV4 đã soạn trong TV4_FOLLOWUP.md, chưa gửi thay người dùng. Khi có hợp đồng mới:
 fetch main, đối chiếu API đã merge rồi làm reservation/members/pinning/bù trừ; chạy gateway E2E;
 chỉ bật flag sau bằng chứng mapping đầy đủ. Không tự merge PR.
+
+## Phase 2.17 — Payment Recovery & Durability
+
+### Kiến trúc Recovery & Mở rộng payOS
+
+1. **Durable Bank Simulator (`bank-simulator-repository.ts`, `bank-simulator.ts`, `main.ts`)**:
+   - Lưu trữ bền vững trên PostgreSQL trong schema riêng `bank_simulator` (`bank_transfers`) với
+     unique constraint trên `idempotency_key` và `order_id`, lưu `transfer_id`, `request_hash`,
+     `amount_vnd`, `status`, `bank_reference` và `scheduled_complete_at`.
+   - Giao dịch `PROCESSING` được tự động hoàn tất theo `scheduled_complete_at` sau khi simulator
+     restart; cùng key/body trả replay, cùng key khác body trả `409 IDEMPOTENCY_KEY_REUSED`.
+   - Giữ `MemoryBankSimulatorRepository` cho unit test; khi cấu hình PostgreSQL lỗi thì fail-fast,
+     không tự động fallback sang memory.
+2. **BankProvider Abstraction (`bank-provider.ts`, `bank-transfers.service.ts`)**:
+   - `BankProvider` tách contract `transfer` / `byIdempotencyKey` khỏi `BankClient`.
+   - `SimulatorBankProvider` là implementation duy nhất trong Phase 2.17 (`BANK_PROVIDER=SIMULATOR`,
+     `LIVE_PAYOUT_ENABLED=false`). Các cấu hình `PAYOS` hoặc `LIVE_PAYOUT_ENABLED=true` bị từ chối
+     fail-closed.
+   - `TransferIntent` lưu cố định `provider`; mọi thao tác `dispatch`/`reconcile`/`retry` kiểm tra
+     khớp provider (`409 BANK_PROVIDER_MISMATCH`), không đổi provider giữa chừng và không fallback
+     giữa các provider khi kết quả chưa xác định.
+   - Điểm mở rộng Phase 2.18: triển khai `PayOSBankProvider extends BankProvider` và đăng ký trong
+     `resolveBankProvider` khi `LIVE_PAYOUT_ENABLED=true` và có credential hợp lệ (không lưu trong Git).
+3. **Automatic Reconciliation (`payment-recovery.worker.ts`, `payment-orders.service.ts`)**:
+   - Xử lý định kỳ và theo `reconcileOnce()` cho cả `payment-reservation-intents` (`RESERVING`,
+     `ORDER_COMMITTED`, `CONFIRMATION_PENDING`, `CANCELLATION_PENDING`) và `bank-transfer-intents`
+     (`PENDING`, `PROCESSING`).
+   - Dùng `X-Payment-Key` nội bộ và `recoverySystemActor` (`permissions: []`), không lưu JWT người
+     dùng hết hạn và không tự cấp quyền.
+   - Cơ chế an toàn: claim lease atomic (`recoveryLeaseOwner`, `recoveryLeaseUntil`) chống nhiều
+     worker xử lý trùng, tự phục hồi stale lock khi lease hết hạn, luôn `GET` tra cứu trước khi gửi
+     lại cùng key/body, exponential backoff (`baseBackoffMs * 2^(attempts - 1)`), retry có giới hạn
+     (`maxAttempts`). Hết retry vẫn chưa rõ kết quả -> `MANUAL_RECONCILIATION_REQUIRED`, tuyệt đối
+     không tự đánh dấu `FAILED`.
+
+### Kiểm thử Crash Recovery
+
+Đã kiểm chứng 12 kịch bản recovery & durability (0 giao dịch trùng, 0 terminal event trùng):
+Payment chết sau khi gửi bank request; Bank Simulator chết sau khi commit (PostgreSQL); Payment
+nhận `SETTLED` nhưng chết trước khi lưu DB; RabbitMQ mất kết nối; `OutboxRelay` restart;
+concurrent reconciliation; concurrent bank transfer; worker chết khi đang giữ lock (stale lock
+recovery); PostgreSQL rollback; replay terminal event; notification deduplication qua `AuditService`;
+và tenant isolation.
