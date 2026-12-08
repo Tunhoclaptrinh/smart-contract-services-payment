@@ -103,7 +103,8 @@ test("explicit dispatch settles once with durable audit and outbox", async (t) =
     .filter((event) => event.type === "payment.settled");
   assert.equal(events.length, 1);
   assert.equal(events[0].data.orderId, order.id);
-  assert.deepEqual(events[0].data.recipientIds, ["u-finance", "u-owner"]);
+  assert.deepEqual(events[0].data.recipientIds, ["u-finance"]);
+  assert.deepEqual(row.recipientIds, ["u-finance"]);
   const audit = await stored("audit");
   assert.equal(verifyChain(audit).ok, true);
   const changes = audit.flatMap((entry) => entry.changes ?? []);

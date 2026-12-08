@@ -21,7 +21,7 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | Tệp | Làm gì |
 | --- | --- |
 | `main.ts` | Khởi động: `startPaymentService()` |
-| `app.ts` | Module của service (controller, provider, guard) và `bootstrapService`; nhận nguồn mốc và BankClient để test thay |
+| `app.ts` | Module của service (controller, provider, guard) và `bootstrapService`; nhận nguồn mốc, BankClient và resolver người nhận để test thay |
 | `storage.ts` | Index duy nhất cho Order, reservation đang hiệu lực và bank transfer theo order/key trong PostgreSQL; chỉ nhận `file` (dev, test) và `postgres` |
 | `payment-orders/milestone-id.ts` | Quy tắc `milestoneId`: không rỗng, không khoảng trắng đầu cuối, tối đa 2000 byte, không NUL hay surrogate lẻ |
 | `payment-orders/payment-order.ts` | Kiểu lệnh chi, trạng thái, `isPayableDecision` (BR-B10), phần lộ ra ngoài |
@@ -35,6 +35,7 @@ Mỗi tệp trong `service/src` một dòng: làm gì. AI đọc bảng này tha
 | `bank-simulator/bank-simulator.ts` | HTTP simulator, idempotency, delayed result, seeded outcome và metrics cục bộ |
 | `bank-simulator/bank-client.ts` | HTTP client cho simulator; POST không tự retry, GET tra cứu, timeout, breaker và bulkhead |
 | `bank-simulator/transfer-intent.ts` | Collection và trạng thái riêng của ngân hàng: PENDING, PROCESSING, SETTLED, FAILED |
+| `bank-simulator/settlement-recipients.ts` | Chọn người nhận từ Finance Approver đã xác thực; kiểm metadata, không đọc danh sách từ caller hoặc toàn bộ members |
 | `bank-simulator/bank-transfers.service.ts` | Gửi lệnh sau S4 CONFIRMED, lưu intent/key, đối soát sau timeout, audit và outbox terminal |
 | `bank-simulator/bank-transfers.controller.ts` | API gửi, xem, lịch sử, retry và reconcile cho Finance Approver bên mua |
 | `payment-orders/payment-orders.service.ts` | Saga reservation → Order/audit/outbox atomic → confirmation; cancellation khi commit thất bại, reconcile khi kết quả HTTP chưa rõ |
@@ -53,6 +54,7 @@ sequenceDiagram
   participant E as Execution
   participant D as Decision
   participant B as Bank Simulator
+  participant A as Audit
   P->>E: GET /milestones/{id} (token, requestId)
   P->>E: GET /executions/{contractId}
   P->>E: GET /milestones/{id}/payment-eligibility
@@ -74,6 +76,7 @@ sequenceDiagram
         P->>P: Lưu bank transfer intent PENDING và key cố định
         P->>B: POST /transfers (Bank Simulator)
         P->>P: Cập nhật PROCESSING/SETTLED/FAILED + audit/outbox
+        P-->>A: payment.settled/failed qua outbox + RabbitMQ nếu terminal
         P->>B: GET /transfers/by-idempotency-key/{key} khi cần đối soát
       end
     end
@@ -89,7 +92,7 @@ Chỉ service này ghi các bảng (collection) dưới đây; service khác h�
 | payments | Lệnh chi: `organizationId` (bên mua), `createdBy`, `members`, `contractId`, `milestoneId`, `amountVnd` (chuỗi đồng), `decision {evaluationId, decision, decisionSha256}`, `status`, `idempotency.keySha256` | **không**, cố ý: khai báo sẽ mở CRUD chung (sửa, xoá) trên lệnh chi |
 | idempotency-keys, outbox | Của chassis | không |
 | payment-reservation-intents | Reservation ID, nguồn quyết định, hash khóa idempotency, trạng thái, Order ID và thời gian; PostgreSQL giữ duy nhất intent chưa CANCELLED trên mỗi mốc | không |
-| bank-transfer-intents | Một bank instruction cho mỗi Order, key cố định, transferId, amountVnd, status, attempts, reference, error, lịch sử và lease gửi; PostgreSQL unique theo Order và key | không, tránh mở CRUD chung |
+| bank-transfer-intents | Một bank instruction cho mỗi Order, key cố định, transferId, amountVnd, status, attempts, reference, error, lịch sử, lease gửi và recipientIds cố định lúc gửi; PostgreSQL unique theo Order và key | không, tránh mở CRUD chung |
 
 Quyền theo bản ghi: `isRecordVisible("payments", "transfer", …)`, tức `payments:transfer` phạm vi
 `org` theo `organizationId`. `members` được lưu nhưng chưa mở quyền đọc cho ai (chưa có quyền đọc
@@ -104,7 +107,7 @@ Chi tiết ở `service/openapi.yaml`. Mỗi endpoint có ít nhất một lỗi
 | `POST /payment-orders` (`Idempotency-Key`) | `payments:transfer`, bên mua | 409 `MILESTONE_NOT_ELIGIBLE`, `DECISION_NOT_PAYABLE`, `ORDER_EXISTS`, `RESERVATION_IN_PROGRESS`; 422 `IDEMPOTENCY_KEY_REUSED`; 403; 502/503/504 upstream | S4 saga; đã kiểm HTTP stand-in |
 | `GET /payment-orders?status=&milestoneId=&page=&limit=`, `GET /payment-orders/{id}` | `payments:transfer`, bên mua | 404 `RECORD_NOT_FOUND`; 403 | làm |
 | `POST /payment-orders/{id}/reconcile` | `payments:transfer`, bên mua | 404 `RECORD_NOT_FOUND`; 409 `RESERVATION_STATE_CONFLICT`; 502/503/504 upstream | Xác nhận lại reservation của Order đã commit; không tạo Order/event mới |
-| `POST /payment-orders/{orderId}/bank-transfers` | Finance Approver bên mua, `payments:transfer` | 409 `ORDER_NOT_CONFIRMED`, `TRANSFER_EXISTS`; 403/404; 502/503/504 bank | Gửi rõ ràng đúng một intent |
+| `POST /payment-orders/{orderId}/bank-transfers` | Finance Approver bên mua, `payments:transfer` | 409 `ORDER_NOT_CONFIRMED`, `TRANSFER_EXISTS`, `NO_NOTIFICATION_RECIPIENTS`; 503 `RECIPIENT_METADATA_MISSING`; 403/404; 502/503/504 bank | Gửi rõ ràng đúng một intent |
 | `GET /payment-orders/{orderId}/bank-transfers`, `GET .../history` | Finance Approver bên mua, `payments:transfer` | 404 `TRANSFER_NOT_FOUND`; 403 | Trạng thái lưu và lịch sử |
 | `POST /payment-orders/{orderId}/bank-transfers/reconcile`, `POST .../retry` | Finance Approver bên mua, `payments:transfer` | 409 `TRANSFER_FINAL`, `TRANSFER_IN_PROGRESS`; 404; 502/503/504 bank | GET theo key trước khi gửi lại cùng key/body |
 | `POST /payment-orders/{id}/approval` | phê duyệt tài chính | 409 `ALREADY_APPROVED`; 403 | chưa làm |
@@ -139,11 +142,14 @@ Simulator giữ dữ liệu trong memory; restart simulator làm mất trạng t
 | Phát | Nhận |
 | --- | --- |
 | `payment.order_created` `{ orderId, milestoneId, amountVnd }` (danh mục không yêu cầu `recipientIds`) | — |
-| `payment.settled` `{ orderId, milestoneId, amountVnd, recipientIds }` | Execution, Audit (theo danh mục; chưa E2E consumer) |
-| `payment.failed` `{ orderId, milestoneId, reason, recipientIds }` | Execution, Audit (theo danh mục; chưa E2E consumer) |
+| `payment.settled` `{ orderId, milestoneId, amountVnd, recipientIds }` | Execution, Audit (đã kiểm Audit consumer qua RabbitMQ local) |
+| `payment.failed` `{ orderId, milestoneId, reason, recipientIds }` | Execution, Audit (đã kiểm Audit consumer qua RabbitMQ local) |
 
-Terminal event chỉ phát một lần khi chuyển trạng thái trong cùng transaction với transfer record;
-recipientIds lấy từ members của Order. Danh mục `events.json` không có sự kiện "duyệt lệnh chi".
+Terminal event chỉ phát một lần khi chuyển trạng thái trong cùng PostgreSQL transaction với transfer
+record và audit. `recipientIds` lấy từ Finance Approver đã xác thực tại lúc gửi, được cố định trong
+transfer intent; không đưa vào facts hoặc decision hash và không lấy toàn bộ members. Audit tạo
+notification theo event UUID + user ID, consumer deduplicate theo event UUID. Danh mục `events.json`
+không có sự kiện "duyệt lệnh chi".
 
 ## Nguồn CodeCash
 
@@ -352,3 +358,21 @@ Kết quả runtime và các giới hạn stack local nằm ở docs/bao-cao/TV5
   Outbox `payment.settled`/`payment.failed` theo danh mục sự kiện, ghi atomically khi chuyển terminal,
   không phát lại cho replay. Đã kiểm API Payment với simulator thật và stand-in cho timeout chưa nhận;
   chưa E2E với Execution deployment hoặc consumer event, không dùng ngân hàng thật.
+
+## Phase 2.16 — Settlement Events & Notification
+
+- Envelope v1 và payload giữ nguyên `packages/contracts/events.json`: settled gồm
+  `{orderId,milestoneId,amountVnd,recipientIds}`; failed gồm
+  `{orderId,milestoneId,reason,recipientIds}`. PROCESSING không phát terminal event.
+- `AuthenticatedApproverRecipients` lấy `actor.id` từ JWT đã xác thực sau khi kiểm role
+  `FINANCE_APPROVER`, quyền `payments:transfer` và buyer organization. Danh sách cố định trong
+  transfer intent trước HTTP POST ngân hàng. Source interface cho phép test adapter xác định;
+  adapter test không phải nguồn production. Không nhận recipientIds từ body và không suy ID từ org.
+- Intent cũ Phase 2.15 chưa có recipientIds được backfill từ actorId của lần dispatch đã lưu trong
+  lịch sử (actor này đã qua guard). Nếu không có actorId, không chuyển terminal hoặc phát event;
+  trả `RECIPIENT_METADATA_MISSING` để sửa metadata. Danh sách rỗng bị từ chối trước khi gửi ngân hàng.
+- Cập nhật transfer, audit metadata và enqueue event trong cùng PostgreSQL transaction. Relay dùng
+  UUID đã lưu trong outbox; restart/replay không sinh event mới. Đã kiểm bằng PostgreSQL và RabbitMQ
+  local với chính AuditService đọc từ checkout sibling: A có trong recipientIds nhận mỗi loại đúng
+  một notification, B ngoài danh sách nhận 0; gửi lại cùng UUID không tạo bản thứ hai.
+- Chưa E2E với Execution deployment thật hoặc consumer Execution; chưa production-ready.

@@ -19,6 +19,9 @@ info:
     Timeout recovery reads the same reservation ID. No E2E test with deployed Execution has run.
     Phase 2.15 adds explicit Finance Approver dispatch to the local Bank Simulator. Bank transfer
     state is a separate durable resource; no real bank or production deployment is implied.
+    Phase 2.16 freezes notification recipientIds from the authenticated Finance Approver when the
+    transfer intent is created. Terminal event payloads follow the unchanged events.json v1 catalogue;
+    missing recipient metadata blocks a terminal event. RabbitMQ/Audit was tested locally only.
 servers:
   - url: http://127.0.0.1:3000/api/v1
     description: through the gateway
@@ -327,6 +330,8 @@ paths:
         Finance Approver of the buyer organization only. Persists one transfer intent and a stable
         bank idempotency key before POST. A timeout leaves PENDING and requires reconciliation.
         No request body or amount is accepted. PaymentOrder remains unchanged.
+        The authenticated sender is frozen as the notification recipient in the durable transfer
+        intent. No caller-provided recipient list is accepted.
       x-permission: payments:transfer
       responses:
         "200":
@@ -347,13 +352,16 @@ paths:
         "404": { description: "`RECORD_NOT_FOUND`." }
         "409":
           {
-            description: "`ORDER_NOT_CONFIRMED`, `TRANSFER_EXISTS` or `TRANSFER_IN_PROGRESS`.",
+            description: "`ORDER_NOT_CONFIRMED`, `TRANSFER_EXISTS`, `TRANSFER_IN_PROGRESS` or `NO_NOTIFICATION_RECIPIENTS`.",
           }
         "502":
           {
             description: "`BANK_TRANSFER_MISMATCH` or malformed bank response.",
           }
-        "503": { description: "`UPSTREAM_UNAVAILABLE` or circuit open." }
+        "503":
+          {
+            description: "`RECIPIENT_METADATA_MISSING`, `UPSTREAM_UNAVAILABLE` or circuit open.",
+          }
         "504":
           {
             description: "`UPSTREAM_TIMEOUT`; bank outcome is unknown and must be reconciled.",
@@ -541,7 +549,7 @@ components:
               outcome: { type: string }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
-      description: Bank key and dispatch lease are deliberately omitted from API responses.
+      description: Bank key, dispatch lease and frozen recipientIds are deliberately omitted from API responses.
     BankTransferEnvelope:
       type: object
       required: [success, data, requestId]
