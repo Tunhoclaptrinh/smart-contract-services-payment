@@ -137,8 +137,7 @@ BankTransfersService gọi qua `BankProvider` (`SimulatorBankProvider`) sau hàn
 `BANK_SIMULATOR_PORT` mặc định 3999, `BANK_SIMULATOR_DELAY_MS` mặc định 5000,
 `BANK_SIMULATOR_FAILURE_RATE` mặc định 0.30 và `BANK_SIMULATOR_SEED` mặc định cố định cho F2.
 Khởi động riêng sau khi build bằng `node service/dist/bank-simulator/main.js`; chạy thí nghiệm bằng
-`node service/integration/f2-harness.mjs`. Harness tạo các báo cáo `f2-results/metrics.json` và
-`f2-results/metrics.md`.
+`node service/integration/f2-harness.mjs` (yêu cầu PostgreSQL và RabbitMQ cô lập). Harness tạo các báo cáo Phase 2.21 tại `f2-results-phase221/` (`metrics.json`, `metrics.csv`, `metrics.md`, `raw-results.csv`), giữ nguyên dữ liệu chuẩn bị Phase 2.11 tại `f2-results/`.
 
 BankClient dùng ServiceClient với timeout 3000 ms, breaker 5 lỗi/10 giây/mở 10 giây và bulkhead 5
 request. GET tra cứu có retry theo cấu hình; POST đặt retries=0, do Payment điều phối sau GET.
