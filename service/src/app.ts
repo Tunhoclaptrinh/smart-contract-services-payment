@@ -17,20 +17,29 @@ import {
 import { PaymentOrdersController } from "./payment-orders/payment-orders.controller";
 import { PaymentOrdersService } from "./payment-orders/payment-orders.service";
 import { ensurePaymentStorage } from "./storage";
+import { BankClient } from "./bank-simulator/bank-client";
+import { BankTransfersController } from "./bank-simulator/bank-transfers.controller";
+import { BankTransfersService } from "./bank-simulator/bank-transfers.service";
 
 /** The service's module around one source of payable milestones (tests pass their own). */
-export function paymentModule(source: PayableMilestoneSource): Type<unknown> {
+export function paymentModule(
+  source: PayableMilestoneSource,
+  bank: BankClient = new BankClient(),
+): Type<unknown> {
   @Module({
     controllers: [
       HealthController,
       BaseController,
       PermissionsController,
       PaymentOrdersController,
+      BankTransfersController,
     ],
     providers: [
       Repository,
       BaseService,
       PaymentOrdersService,
+      BankTransfersService,
+      { provide: BankClient, useValue: bank },
       { provide: PayableMilestoneSource, useValue: source },
       // Order matters: the token sets req.user, then roles and permissions are checked.
       { provide: APP_GUARD, useClass: JwtAuthGuard },
@@ -43,9 +52,10 @@ export function paymentModule(source: PayableMilestoneSource): Type<unknown> {
 
 export function startPaymentService(
   source: PayableMilestoneSource = new ReadOnlyPayableMilestoneSource(),
+  bank: BankClient = new BankClient(),
 ): Promise<INestApplication> {
   return bootstrapService({
-    module: paymentModule(source),
+    module: paymentModule(source, bank),
     name: "payment",
     port: 3007,
     beforeListen: () => ensurePaymentStorage(),
