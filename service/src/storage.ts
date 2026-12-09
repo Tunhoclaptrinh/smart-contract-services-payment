@@ -38,6 +38,11 @@ export async function ensurePaymentStorage(
          ON "${schema}".records ((doc->>'idempotencyKey'))
          WHERE collection = 'bank-transfer-intents'`,
     );
+    await client.query(
+      `CREATE UNIQUE INDEX IF NOT EXISTS records_payment_qr_ordercode
+         ON "${schema}".records ((doc->>'orderCode'))
+         WHERE collection = 'bank-transfer-intents' AND doc->>'orderCode' IS NOT NULL`,
+    );
   } finally {
     await client.end();
   }

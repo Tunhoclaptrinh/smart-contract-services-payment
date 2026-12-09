@@ -109,6 +109,9 @@ export class BankTransfersService {
 
   private assertProvider(intent: TransferIntent) {
     const intentProvider = intent.provider ?? "SIMULATOR";
+    // Historical payOS payout records are history: readable, never mutable.
+    if (intentProvider === "PAYOS")
+      throw new ConflictException("LEGACY_PAYOUT_READ_ONLY");
     if (intentProvider !== this.bank.name) {
       throw new ConflictException("BANK_PROVIDER_MISMATCH");
     }
@@ -144,6 +147,8 @@ export class BankTransfersService {
     actor: Actor,
     token?: string,
   ): Promise<TransferView> {
+    if (this.bank.name === "PAYOS_QR")
+      throw new ConflictException("USE_QR_COLLECTION");
     const order = await this.order(orderId, actor);
     await this.confirmed(orderId);
     const recipientIds = checkedRecipients(
