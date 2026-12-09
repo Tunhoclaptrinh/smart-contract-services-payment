@@ -334,18 +334,20 @@ if (s1.ok) {
           ownerAuth.token,
           {
             version: contract.version,
+            // The owner approves and someone else does the buyer's work: the contract service
+            // refuses a milestone whose only approvers also execute it (SELF_APPROVAL).
             members: [
               {
                 userId: ownerAuth.user.id,
                 party: "BUYER",
                 role: "CONTRACT_OWNER",
-                duties: duties("EXECUTOR"),
+                duties: duties("APPROVER"),
               },
               {
                 userId: controllerAuth.user.id,
                 party: "BUYER",
                 role: "ADMIN_AUDITOR",
-                duties: duties("APPROVER"),
+                duties: duties("EXECUTOR"),
               },
               {
                 userId: supplierAuth.user.id,
