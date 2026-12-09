@@ -36,6 +36,7 @@ import {
 } from "../payment-orders/payment-order";
 import { type BankTransferResponse } from "./bank-client";
 import { BankProvider } from "./bank-provider";
+import { isValidPayOSIdempotencyKey } from "./payos-provider";
 import {
   assertLivePayoutEnabled,
   assertNonDemoLivePayout,
@@ -288,6 +289,7 @@ export class BankTransfersService {
     row: TransferIntent,
     order: PaymentOrder,
     actor: Actor,
+    options?: { allowRecoveredDispatch?: boolean; token?: string },
   ): Promise<TransferView> {
     this.assertProvider(row);
     if (row.status === "SETTLED" || row.status === "FAILED")
@@ -308,20 +310,56 @@ export class BankTransfersService {
       if (row.inFlightUntil && row.inFlightUntil > Date.now())
         return this.view(row);
       if (this.bank.name === "PAYOS" && row.attempts > 0) {
-        throw new ServiceUnavailableException(
-          "PAYOS_LOOKUP_NOT_FOUND_AMBIGUOUS",
+        const eligibleRecoveredDispatch =
+          options?.allowRecoveredDispatch === true &&
+          actor.role === "FINANCE_APPROVER" &&
+          actor.id !== "system" &&
+          order.status === "APPROVED" &&
+          row.recoveredDispatchAuthorized === true &&
+          isValidPayOSIdempotencyKey(row.providerIdempotencyKey) &&
+          row.status === "PENDING" &&
+          !row.providerPayoutId &&
+          row.history.some((h) => h.outcome === "PAYOS_ERROR_605") &&
+          row.history.some(
+            (h) => h.outcome === "RECOVERED_PROVIDER_IDEMPOTENCY_KEY",
+          );
+        if (!eligibleRecoveredDispatch) {
+          throw new ServiceUnavailableException(
+            "PAYOS_LOOKUP_NOT_FOUND_AMBIGUOUS",
+          );
+        }
+        await this.confirmed(order.id);
+        const limits = assertLivePayoutEnabled();
+        const beneficiary = buildBeneficiarySnapshot(
+          order,
+          await this.beneficiaries.resolveForOrder(order, options.token),
         );
+        assertNonDemoLivePayout(actor, order, beneficiary);
+        assertSourceOfFundsAuthorized(actor, order);
+        assertTransactionLimit(row.amountVnd, limits);
+        return this.dispatch(row, order, actor, {
+          consumeRecoveredDispatch: true,
+        });
       }
       return this.dispatch(row, order, actor);
     }
     return this.record(row, order, actor, remote);
   }
 
-  async retry(orderId: string, actor: Actor): Promise<TransferView> {
-    const current = await this.get(orderId, actor);
-    if (current.status === "SETTLED" || current.status === "FAILED")
+  async retry(
+    orderId: string,
+    actor: Actor,
+    token?: string,
+  ): Promise<TransferView> {
+    const order = await this.order(orderId, actor);
+    const row = await this.transfer(orderId);
+    if (!row) throw new NotFoundException("TRANSFER_NOT_FOUND");
+    if (row.status === "SETTLED" || row.status === "FAILED")
       throw new ConflictException("TRANSFER_FINAL");
-    return this.reconcile(orderId, actor);
+    return this.reconcileIntent(row, order, actor, {
+      allowRecoveredDispatch: true,
+      token,
+    });
   }
 
   /**
@@ -343,10 +381,12 @@ export class BankTransfersService {
     if (row.provider !== "PAYOS") {
       throw new ConflictException("BANK_PROVIDER_MISMATCH");
     }
+    const had605 = row.history.some((h) => h.outcome === "PAYOS_ERROR_605");
     if (
       row.status !== "PENDING" ||
       row.providerPayoutId ||
-      (row.error !== "PAYOS_ERROR_605" &&
+      (!had605 &&
+        row.error !== "PAYOS_ERROR_605" &&
         row.error !== "PAYOS_INVALID_IDEMPOTENCY_KEY")
     ) {
       throw new ConflictException("TRANSFER_NOT_ELIGIBLE_FOR_KEY_RECOVERY");
@@ -379,7 +419,14 @@ export class BankTransfersService {
         if (target.status !== "PENDING" || target.providerPayoutId) {
           throw new ConflictException("TRANSFER_NOT_ELIGIBLE_FOR_KEY_RECOVERY");
         }
-        target.providerIdempotencyKey = nextProviderKey;
+        target.providerIdempotencyKey = isValidPayOSIdempotencyKey(
+          target.providerIdempotencyKey,
+        )
+          ? target.providerIdempotencyKey
+          : nextProviderKey;
+        target.recoveredDispatchAuthorized = true;
+        target.recoveredDispatchAuthorizedAt = now;
+        target.recoveredDispatchAuthorizedBy = actor.id;
         target.error = null;
         target.recoveryStatus = "IDLE";
         target.manualReconciliationRequired = false;
@@ -406,7 +453,11 @@ export class BankTransfersService {
     );
   }
 
-  private async claim(id: string, actor: Actor): Promise<TransferIntent> {
+  private async claim(
+    id: string,
+    actor: Actor,
+    options?: { consumeRecoveredDispatch?: boolean },
+  ): Promise<TransferIntent> {
     return this.repo.transact(
       [BANK_TRANSFER_INTENTS],
       (tables) => {
@@ -417,6 +468,12 @@ export class BankTransfersService {
           throw new ConflictException("TRANSFER_FINAL");
         if (row.inFlightUntil && row.inFlightUntil > Date.now())
           throw new ConflictException("TRANSFER_IN_PROGRESS");
+        if (options?.consumeRecoveredDispatch) {
+          if (!row.recoveredDispatchAuthorized) {
+            throw new ConflictException("RECOVERED_DISPATCH_ALREADY_CONSUMED");
+          }
+          row.recoveredDispatchAuthorized = false;
+        }
         row.inFlightUntil = Date.now() + 10_000;
         row.attempts++;
         row.history.push({
@@ -444,9 +501,10 @@ export class BankTransfersService {
     intent: TransferIntent,
     order: PaymentOrder,
     actor: Actor,
+    options?: { consumeRecoveredDispatch?: boolean },
   ): Promise<TransferView> {
     this.assertProvider(intent);
-    const claimed = await this.claim(intent.id, actor);
+    const claimed = await this.claim(intent.id, actor, options);
     try {
       const response = await this.bank.transfer({
         idempotencyKey: claimed.idempotencyKey,

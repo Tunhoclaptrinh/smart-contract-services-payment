@@ -55,7 +55,15 @@ export class BankTransfersController {
   @Post("retry")
   @HttpCode(200)
   @RequirePermission(PAYMENT_PERMISSION)
-  retry(@Param("orderId") orderId: string, @CurrentUser() actor: Actor) {
-    return this.transfers.retry(orderId, actor);
+  retry(
+    @Param("orderId") orderId: string,
+    @CurrentUser() actor: Actor,
+    @Headers("authorization") authorization?: string,
+  ) {
+    return this.transfers.retry(
+      orderId,
+      actor,
+      authorization?.replace(/^Bearer\s+/i, ""),
+    );
   }
 }

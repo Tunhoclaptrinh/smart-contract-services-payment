@@ -408,7 +408,9 @@ export class PayOSClient {
         const payosCode =
           json && typeof json.code === "string" ? json.code : null;
         const payosDesc =
-          json && typeof json.desc === "string" ? json.desc.slice(0, 200) : null;
+          json && typeof json.desc === "string"
+            ? json.desc.slice(0, 200)
+            : null;
         this.logger.warn(
           JSON.stringify({
             event: "PAYOS_HTTP_ERROR",

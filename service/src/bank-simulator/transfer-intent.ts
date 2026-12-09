@@ -61,4 +61,7 @@ export interface TransferIntent extends RecordEntity {
   lastRecoveryError?: string | null;
   recoveryLeaseOwner?: string | null;
   recoveryLeaseUntil?: number | null;
+  recoveredDispatchAuthorized?: boolean;
+  recoveredDispatchAuthorizedAt?: string | null;
+  recoveredDispatchAuthorizedBy?: string | null;
 }

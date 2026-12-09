@@ -273,14 +273,12 @@ test("Live payout guards enforce disabled flag, missing credentials, demo reject
 
 test("ConfiguredBeneficiaryDirectory resolves supplierId via caller Bearer token when order.supplierId is omitted", async () => {
   const { createServer } = await import("node:http");
-  const { chmodSync, mkdtempSync, rmSync, writeFileSync } = await import(
-    "node:fs"
-  );
+  const { chmodSync, mkdtempSync, rmSync, writeFileSync } =
+    await import("node:fs");
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
-  const { ConfiguredBeneficiaryDirectory } = await import(
-    "../dist/payment-orders/beneficiary-snapshot.js"
-  );
+  const { ConfiguredBeneficiaryDirectory } =
+    await import("../dist/payment-orders/beneficiary-snapshot.js");
 
   const dir = mkdtempSync(join(tmpdir(), "tv5-ben-reg-"));
   const regPath = join(dir, "beneficiaries.json");
@@ -343,9 +341,8 @@ test("ConfiguredBeneficiaryDirectory resolves supplierId via caller Bearer token
 
 test("PayOSClient retains sanitized diagnostics for error 605 without exposing secrets", async () => {
   const { createServer } = await import("node:http");
-  const { PayOSClient } = await import(
-    "../dist/bank-simulator/payos-client.js"
-  );
+  const { PayOSClient } =
+    await import("../dist/bank-simulator/payos-client.js");
 
   const server = createServer((req, res) => {
     res.writeHead(200, {
@@ -409,56 +406,58 @@ test("PayOSBankProvider validates UUID v4 providerIdempotencyKey and BankTransfe
   const { join } = await import("node:path");
   const { tmpdir } = await import("node:os");
   const { BaseService, Repository } = await import("@sc/nest-common");
-  const { PayOSClient } = await import(
-    "../dist/bank-simulator/payos-client.js"
-  );
-  const { PayOSBankProvider, isValidPayOSIdempotencyKey } = await import(
-    "../dist/bank-simulator/payos-provider.js"
-  );
-  const { signPayOSData } = await import(
-    "../dist/bank-simulator/payos-signature.js"
-  );
-  const { BankTransfersService } = await import(
-    "../dist/bank-simulator/bank-transfers.service.js"
-  );
-  const { BANK_TRANSFER_INTENTS } = await import(
-    "../dist/bank-simulator/transfer-intent.js"
-  );
-  const { PAYMENT_ORDERS } = await import(
-    "../dist/payment-orders/payment-order.js"
-  );
-  const { PAYMENT_RESERVATION_INTENTS } = await import(
-    "../dist/payment-orders/reservation-intent.js"
-  );
+  const { PayOSClient } =
+    await import("../dist/bank-simulator/payos-client.js");
+  const { PayOSBankProvider, isValidPayOSIdempotencyKey } =
+    await import("../dist/bank-simulator/payos-provider.js");
+  const { signPayOSData } =
+    await import("../dist/bank-simulator/payos-signature.js");
+  const { BankTransfersService } =
+    await import("../dist/bank-simulator/bank-transfers.service.js");
+  const { BANK_TRANSFER_INTENTS } =
+    await import("../dist/bank-simulator/transfer-intent.js");
+  const { PAYMENT_ORDERS } =
+    await import("../dist/payment-orders/payment-order.js");
+  const { PAYMENT_RESERVATION_INTENTS } =
+    await import("../dist/payment-orders/reservation-intent.js");
 
   const seenKeys = [];
   const server = createServer((req, res) => {
     if (req.method === "POST" && req.url === "/v1/payouts") {
       seenKeys.push(req.headers["x-idempotency-key"]);
-      const data = {
-        id: "batch_uuid_ok",
-        referenceId: "scw_orderuuid1",
-        approvalState: "COMPLETED",
-        transactions: [
-          {
-            id: "txn_uuid_ok",
-            referenceId: "scw_orderuuid1",
-            amount: 2000,
-            toBin: "970422",
-            toAccountNumber: "00001362",
-            state: "SUCCEEDED",
-            reference: "FT_UUID_OK",
-          },
-        ],
-      };
-      res.writeHead(200, {
-        "content-type": "application/json",
-        "x-signature": signPayOSData(data, "test-checksum"),
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        const body = JSON.parse(raw || "{}");
+        const refId = body.referenceId || "scw_orderuuid1";
+        const data = {
+          id: "batch_uuid_ok",
+          referenceId: refId,
+          approvalState: "COMPLETED",
+          transactions: [
+            {
+              id: "txn_uuid_ok",
+              referenceId: refId,
+              amount: 2000,
+              toBin: "970422",
+              toAccountNumber: "00001362",
+              state: "SUCCEEDED",
+              reference: "FT_UUID_OK",
+            },
+          ],
+        };
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "x-signature": signPayOSData(data, "test-checksum"),
+        });
+        res.end(JSON.stringify({ code: "00", desc: "success", data }));
       });
-      res.end(JSON.stringify({ code: "00", desc: "success", data }));
       return;
     }
-    if (req.method === "GET" && req.url?.startsWith("/v1/payouts?referenceId=")) {
+    if (
+      req.method === "GET" &&
+      req.url?.startsWith("/v1/payouts?referenceId=")
+    ) {
       const data = { payouts: [] };
       res.writeHead(200, {
         "content-type": "application/json",
@@ -576,6 +575,22 @@ test("PayOSBankProvider validates UUID v4 providerIdempotencyKey and BankTransfe
           amountVnd: "2000",
           provider: "PAYOS",
           referenceId: "scw_cc34c332622a4dc19c59670687bc978d",
+          beneficiarySnapshot: {
+            paymentOrderId: orderId,
+            contractId: "B010-2026-0001",
+            milestoneId: "B010-2026-0001:1",
+            decisionEvaluationId: "b83f507f-3350-4d91-a4fc-1881f0559e38",
+            approvedAmountVnd: "2000",
+            beneficiaryOrganizationId: "S015",
+            bankBin: "970422",
+            bankAccountNumber: "00001362",
+            maskedAccountNumber: "********1362",
+            verifiedAccountHolderName: "NGUYEN TRONG TRUONG",
+            verificationStatus: "VERIFIED",
+            verificationSource: "PAYOS_SIGNED_PAYOUT_LOOKUP",
+            verifiedAt: "2026-12-09T02:54:04.002Z",
+            isDemo: false,
+          },
           requestPayload: {
             referenceId: "scw_cc34c332622a4dc19c59670687bc978d",
             amount: 2000,
@@ -601,12 +616,9 @@ test("PayOSBankProvider validates UUID v4 providerIdempotencyKey and BankTransfe
       },
     );
 
-    const svc = new BankTransfersService(
-      repo,
-      base,
-      provider,
-      { resolve: async () => ["u-novaan-finance"] },
-    );
+    const svc = new BankTransfersService(repo, base, provider, {
+      resolve: async () => ["u-novaan-finance"],
+    });
 
     await assert.rejects(
       () =>
@@ -629,11 +641,146 @@ test("PayOSBankProvider validates UUID v4 providerIdempotencyKey and BankTransfe
     const stored = (await repo.list(BANK_TRANSFER_INTENTS))[0];
     assert.equal(stored.idempotencyKey, `payment:${orderId}`);
     assert.equal(stored.referenceId, "scw_cc34c332622a4dc19c59670687bc978d");
-    assert.equal(isValidPayOSIdempotencyKey(stored.providerIdempotencyKey), true);
+    assert.equal(
+      isValidPayOSIdempotencyKey(stored.providerIdempotencyKey),
+      true,
+    );
+    assert.equal(stored.recoveredDispatchAuthorized, true);
     assert.equal(stored.history.length, 2);
     assert.equal(
       stored.history[1].outcome,
       "RECOVERED_PROVIDER_IDEMPOTENCY_KEY",
+    );
+
+    // 4. Controlled one-time recovered dispatch:
+    //    - PaymentRecoveryWorker (system actor) CANNOT initiate recovered dispatch
+    //    - Unauthorized actor CANNOT initiate recovered dispatch
+    //    - Authorized FINANCE_APPROVER dispatches ONCE with persisted UUID v4, consumes flag, does NOT double-charge daily limit
+    const { recoverySystemActor } =
+      await import("../dist/payment-orders/reservation-intent.js");
+    const { LIVE_PAYOUT_DAILY_USAGE } =
+      await import("../dist/bank-simulator/live-payout-guard.js");
+    const { writeFileSync: writeF, chmodSync: chmodF } =
+      await import("node:fs");
+    const benPath = join(dir, "ben.json");
+    const fundPath = join(dir, "fund.json");
+    writeF(
+      benPath,
+      JSON.stringify([
+        {
+          beneficiaryOrganizationId: "S015",
+          bankBin: "970422",
+          bankAccountNumber: "00001362",
+          verifiedAccountHolderName: "NGUYEN TRONG TRUONG",
+          verificationStatus: "VERIFIED",
+          verificationSource: "PAYOS_SIGNED_PAYOUT_LOOKUP",
+          verifiedAt: "2026-12-09T02:54:04.002Z",
+          isDemo: false,
+        },
+      ]),
+      { mode: 0o600 },
+    );
+    chmodF(benPath, 0o600);
+    writeF(
+      fundPath,
+      JSON.stringify([
+        {
+          organizationId: "B010",
+          provider: "PAYOS",
+          payoutAccountId: "cid",
+          allowedApproverIds: [realActor.id],
+          status: "ACTIVE",
+        },
+      ]),
+      { mode: 0o600 },
+    );
+    chmodF(fundPath, 0o600);
+
+    // Seed existing 2000 VND daily usage (already at 2000 limit!)
+    await repo.transact([LIVE_PAYOUT_DAILY_USAGE], (tables) => {
+      tables[LIVE_PAYOUT_DAILY_USAGE].push({
+        id: `B010:${new Date().toISOString().slice(0, 10)}`,
+        version: 1,
+        createdAt: "2026-12-09T03:22:45Z",
+        updatedAt: "2026-12-09T03:22:45Z",
+        organizationId: "B010",
+        dateUtc: new Date().toISOString().slice(0, 10),
+        totalAmountVnd: "2000",
+      });
+    });
+
+    process.env.BANK_PROVIDER = "PAYOS";
+    process.env.LIVE_PAYOUT_ENABLED = "true";
+    process.env.DEMO_LOGIN = "false";
+    process.env.PAYOS_CLIENT_ID = "cid";
+    process.env.PAYOS_API_KEY = "akey";
+    process.env.PAYOS_CHECKSUM_KEY = "test-checksum";
+    process.env.LIVE_PAYOUT_MAX_AMOUNT_VND = "2000";
+    process.env.LIVE_PAYOUT_DAILY_LIMIT_VND = "2000";
+    process.env.FUNDING_SOURCES_FILE = fundPath;
+
+    const { ConfiguredBeneficiaryDirectory } =
+      await import("../dist/payment-orders/beneficiary-snapshot.js");
+    const dirSvc = new BankTransfersService(
+      repo,
+      base,
+      provider,
+      { resolve: async () => [realActor.id] },
+      new ConfiguredBeneficiaryDirectory(benPath),
+    );
+    // Attach supplierId on order in memory test (or mock execution)
+    await repo.transact([PAYMENT_ORDERS], (tables) => {
+      tables[PAYMENT_ORDERS][0].supplierId = "S015";
+    });
+
+    // System actor (worker) must NOT dispatch
+    const latestRow = (await repo.list(BANK_TRANSFER_INTENTS))[0];
+    const latestOrder = (await repo.list(PAYMENT_ORDERS))[0];
+    await assert.rejects(
+      () =>
+        dirSvc.reconcileIntent(
+          latestRow,
+          latestOrder,
+          recoverySystemActor("B010"),
+        ),
+      /PAYOS_LOOKUP_NOT_FOUND_AMBIGUOUS/,
+    );
+
+    // Unauthorized actor must NOT dispatch
+    await assert.rejects(
+      () =>
+        dirSvc.retry(orderId, {
+          id: "u-owner",
+          email: "owner@novaan.vn",
+          organizationId: "B010",
+          role: "CONTRACT_OWNER",
+        }),
+      /PERMISSION_DENIED/,
+    );
+
+    // Authorized retry dispatches ONCE with persisted providerIdempotencyKey
+    // Concurrent second retry must be rejected
+    const persistedProviderKey = stored.providerIdempotencyKey;
+    const [r1, r2] = await Promise.allSettled([
+      dirSvc.retry(orderId, realActor),
+      dirSvc.retry(orderId, realActor),
+    ]);
+    const fulfilled = [r1, r2].filter((r) => r.status === "fulfilled");
+    const rejected = [r1, r2].filter((r) => r.status === "rejected");
+    assert.equal(fulfilled.length, 1);
+    assert.equal(rejected.length, 1);
+    assert.equal(fulfilled[0].value.status, "SETTLED");
+    assert.equal(seenKeys[seenKeys.length - 1], persistedProviderKey);
+
+    const finalRow = (await repo.list(BANK_TRANSFER_INTENTS))[0];
+    assert.equal(finalRow.recoveredDispatchAuthorized, false);
+    const dailyUsage = (await repo.list(LIVE_PAYOUT_DAILY_USAGE))[0];
+    assert.equal(dailyUsage.totalAmountVnd, "2000");
+
+    // Repeated retry on settled order is rejected
+    await assert.rejects(
+      () => dirSvc.retry(orderId, realActor),
+      /TRANSFER_FINAL/,
     );
   } finally {
     Object.assign(process.env, prevEnv);
