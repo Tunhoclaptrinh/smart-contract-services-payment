@@ -2,6 +2,7 @@ import {
   BadGatewayException,
   GatewayTimeoutException,
   HttpException,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from "@nestjs/common";
@@ -197,6 +198,7 @@ export function payosConfigFromEnv(
  * Enforces redirect:"error", bounded timeout, circuit breaker, and bulkhead.
  */
 export class PayOSClient {
+  private readonly logger = new Logger(PayOSClient.name);
   private readonly breaker = new SimpleBreaker();
   private inFlight = 0;
   private readonly maxConcurrent = 5;
@@ -395,19 +397,43 @@ export class PayOSClient {
         );
       }
 
+      const providerRequestId =
+        response.headers.get("x-request-id") ??
+        response.headers.get("x-trace-id") ??
+        response.headers.get("cf-ray") ??
+        null;
+
       if (!response.ok) {
         this.breaker.success();
+        const payosCode =
+          json && typeof json.code === "string" ? json.code : null;
+        const payosDesc =
+          json && typeof json.desc === "string" ? json.desc.slice(0, 200) : null;
+        this.logger.warn(
+          JSON.stringify({
+            event: "PAYOS_HTTP_ERROR",
+            httpStatus: response.status,
+            payosCode,
+            payosDesc,
+            providerRequestId,
+          }),
+        );
         if (response.status === 404) {
           throw new NotFoundException("PAYOS_HTTP_404");
         }
         if (response.status === 401 || response.status === 403) {
           throw new BadGatewayException(`PAYOS_HTTP_${response.status}`);
         }
-        throw new BadGatewayException(
-          json && typeof json.code === "string"
-            ? `PAYOS_ERROR_${json.code}`
-            : `PAYOS_HTTP_${response.status}`,
-        );
+        const message = payosCode
+          ? `PAYOS_ERROR_${payosCode}`
+          : `PAYOS_HTTP_${response.status}`;
+        throw new BadGatewayException({
+          message,
+          httpStatus: response.status,
+          payosCode,
+          payosDesc,
+          providerRequestId,
+        });
       }
 
       if (!json || typeof json !== "object") {
@@ -417,11 +443,28 @@ export class PayOSClient {
 
       if (json.code !== "00") {
         this.breaker.success();
-        throw new BadGatewayException(
-          typeof json.code === "string"
-            ? `PAYOS_ERROR_${json.code}`
-            : "PAYOS_UNEXPECTED_CODE",
+        const payosCode = typeof json.code === "string" ? json.code : null;
+        const payosDesc =
+          typeof json.desc === "string" ? json.desc.slice(0, 200) : null;
+        this.logger.warn(
+          JSON.stringify({
+            event: "PAYOS_API_ERROR",
+            httpStatus: response.status,
+            payosCode,
+            payosDesc,
+            providerRequestId,
+          }),
         );
+        const message = payosCode
+          ? `PAYOS_ERROR_${payosCode}`
+          : "PAYOS_UNEXPECTED_CODE";
+        throw new BadGatewayException({
+          message,
+          httpStatus: response.status,
+          payosCode,
+          payosDesc,
+          providerRequestId,
+        });
       }
 
       const mustVerifySignature =

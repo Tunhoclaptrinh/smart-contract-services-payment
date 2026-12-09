@@ -340,3 +340,64 @@ test("ConfiguredBeneficiaryDirectory resolves supplierId via caller Bearer token
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("PayOSClient retains sanitized diagnostics for error 605 without exposing secrets", async () => {
+  const { createServer } = await import("node:http");
+  const { PayOSClient } = await import(
+    "../dist/bank-simulator/payos-client.js"
+  );
+
+  const server = createServer((req, res) => {
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "x-request-id": "payos-req-605-trace",
+    });
+    res.end(
+      JSON.stringify({
+        code: "605",
+        desc: "Channel or payout validation error",
+      }),
+    );
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+
+  try {
+    const client = new PayOSClient({
+      baseUrl: `http://127.0.0.1:${port}`,
+      clientId: "secret-client-id",
+      apiKey: "secret-api-key",
+      checksumKey: "secret-checksum-key",
+      timeoutMs: 2000,
+    });
+
+    await assert.rejects(
+      () =>
+        client.createPayout(
+          {
+            referenceId: "scw_test605",
+            amount: 2000,
+            description: "SCW TEST 605",
+            toBin: "970422",
+            toAccountNumber: "999988881362",
+          },
+          "payment:test-605",
+        ),
+      (err) => {
+        const body = err.getResponse();
+        assert.equal(body.message, "PAYOS_ERROR_605");
+        assert.equal(body.httpStatus, 200);
+        assert.equal(body.payosCode, "605");
+        assert.equal(body.payosDesc, "Channel or payout validation error");
+        assert.equal(body.providerRequestId, "payos-req-605-trace");
+        const serialized = JSON.stringify(body);
+        assert.equal(serialized.includes("secret-"), false);
+        assert.equal(serialized.includes("999988881362"), false);
+        return true;
+      },
+    );
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
