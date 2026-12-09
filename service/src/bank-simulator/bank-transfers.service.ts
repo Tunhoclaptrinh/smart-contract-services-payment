@@ -136,7 +136,11 @@ export class BankTransfersService {
       throw new ConflictException("ORDER_NOT_CONFIRMED");
   }
 
-  async send(orderId: string, actor: Actor): Promise<TransferView> {
+  async send(
+    orderId: string,
+    actor: Actor,
+    token?: string,
+  ): Promise<TransferView> {
     const order = await this.order(orderId, actor);
     await this.confirmed(orderId);
     const recipientIds = checkedRecipients(
@@ -164,7 +168,7 @@ export class BankTransfersService {
       }
       beneficiarySnapshot = buildBeneficiarySnapshot(
         order,
-        await this.beneficiaries.resolveForOrder(order),
+        await this.beneficiaries.resolveForOrder(order, token),
       );
       assertNonDemoLivePayout(actor, order, beneficiarySnapshot);
       assertSourceOfFundsAuthorized(actor, order);

@@ -41,6 +41,7 @@ export interface BeneficiarySnapshot {
 export abstract class BeneficiaryDirectory {
   abstract resolveForOrder(
     order: PaymentOrder,
+    token?: string,
   ): Promise<VerifiedBeneficiary | null>;
 }
 
@@ -66,15 +67,22 @@ export class ConfiguredBeneficiaryDirectory extends BeneficiaryDirectory {
     super();
   }
 
-  private async resolveSupplierId(order: PaymentOrder): Promise<string | null> {
+  private async resolveSupplierId(
+    order: PaymentOrder,
+    token?: string,
+  ): Promise<string | null> {
     if (typeof order.supplierId === "string" && order.supplierId.trim()) {
       return order.supplierId.trim();
     }
-    if (!this.executionUrl || !this.executionKey) return null;
+    const bearer = token?.trim();
+    if (!this.executionUrl || (!bearer && !this.executionKey)) return null;
     try {
+      const headers: Record<string, string> = bearer
+        ? { authorization: `Bearer ${bearer}` }
+        : { "x-payment-key": this.executionKey };
       const res = await fetch(
         `${this.executionUrl.replace(/\/$/, "")}/api/v1/executions/${encodeURIComponent(order.contractId)}`,
-        { headers: { "x-payment-key": this.executionKey } },
+        { headers },
       );
       if (!res.ok) return null;
       const body = (await res.json()) as {
@@ -89,8 +97,9 @@ export class ConfiguredBeneficiaryDirectory extends BeneficiaryDirectory {
 
   async resolveForOrder(
     order: PaymentOrder,
+    token?: string,
   ): Promise<VerifiedBeneficiary | null> {
-    const supplierId = await this.resolveSupplierId(order);
+    const supplierId = await this.resolveSupplierId(order, token);
     if (!supplierId) return null;
     try {
       if ((statSync(this.registryPath).mode & 0o022) !== 0) return null;

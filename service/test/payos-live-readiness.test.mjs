@@ -270,3 +270,73 @@ test("Live payout guards enforce disabled flag, missing credentials, demo reject
     /DEMO_MODE_LIVE_PAYOUT_FORBIDDEN/,
   );
 });
+
+test("ConfiguredBeneficiaryDirectory resolves supplierId via caller Bearer token when order.supplierId is omitted", async () => {
+  const { createServer } = await import("node:http");
+  const { chmodSync, mkdtempSync, rmSync, writeFileSync } = await import(
+    "node:fs"
+  );
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { ConfiguredBeneficiaryDirectory } = await import(
+    "../dist/payment-orders/beneficiary-snapshot.js"
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), "tv5-ben-reg-"));
+  const regPath = join(dir, "beneficiaries.json");
+  writeFileSync(
+    regPath,
+    JSON.stringify([
+      {
+        beneficiaryOrganizationId: "S015",
+        bankBin: "970422",
+        bankAccountNumber: "00001362",
+        verifiedAccountHolderName: "TEST HOLDER",
+        verificationStatus: "VERIFIED",
+        verificationSource: "PAYOS_SIGNED_PAYOUT_LOOKUP",
+        verifiedAt: "2026-12-09T00:00:00.000Z",
+        isDemo: false,
+      },
+    ]),
+    { mode: 0o600 },
+  );
+  chmodSync(regPath, 0o600);
+
+  const server = createServer((req, res) => {
+    if (req.headers.authorization === "Bearer caller-jwt") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          data: { contract: { supplier: { id: "S015" } } },
+        }),
+      );
+      return;
+    }
+    res.writeHead(401, { "content-type": "application/json" });
+    res.end(JSON.stringify({ code: "AUTHENTICATION_REQUIRED" }));
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+
+  try {
+    const directory = new ConfiguredBeneficiaryDirectory(
+      regPath,
+      `http://127.0.0.1:${port}`,
+      "internal-key",
+    );
+    const orderWithoutSupplier = { ...sampleOrder(), supplierId: undefined };
+
+    assert.equal(await directory.resolveForOrder(orderWithoutSupplier), null);
+
+    const resolved = await directory.resolveForOrder(
+      orderWithoutSupplier,
+      "caller-jwt",
+    );
+    assert.equal(resolved?.beneficiaryOrganizationId, "S015");
+    assert.equal(resolved?.verificationStatus, "VERIFIED");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
