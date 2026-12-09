@@ -3,7 +3,7 @@ import {
   ConflictException,
   ServiceUnavailableException,
 } from "@nestjs/common";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import type { PaymentOrder } from "./payment-order";
 
 export interface VerifiedBeneficiary {
@@ -93,7 +93,10 @@ export class ConfiguredBeneficiaryDirectory extends BeneficiaryDirectory {
     const supplierId = await this.resolveSupplierId(order);
     if (!supplierId) return null;
     try {
-      const raw = JSON.parse(readFileSync(this.registryPath, "utf8")) as unknown;
+      if ((statSync(this.registryPath).mode & 0o022) !== 0) return null;
+      const raw = JSON.parse(
+        readFileSync(this.registryPath, "utf8"),
+      ) as unknown;
       const list = Array.isArray(raw) ? raw : [];
       const match = list.find(
         (item): item is VerifiedBeneficiary =>

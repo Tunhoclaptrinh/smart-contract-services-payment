@@ -3,7 +3,7 @@ import {
   ForbiddenException,
   ServiceUnavailableException,
 } from "@nestjs/common";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import type { Actor, RecordEntity } from "@sc/nest-common";
 import type { BeneficiarySnapshot } from "../payment-orders/beneficiary-snapshot";
 import {
@@ -94,6 +94,7 @@ export interface FundingSourceMapping {
 /**
  * Verifies that the buyer organization and approving finance actor are explicitly
  * authorized to disburse from the configured payOS payout account.
+ * Mandatory for every live payOS payout; cannot be disabled via env flags.
  */
 export function assertSourceOfFundsAuthorized(
   actor: Actor,
@@ -101,17 +102,19 @@ export function assertSourceOfFundsAuthorized(
   env: NodeJS.ProcessEnv = process.env,
 ) {
   const filePath = env.FUNDING_SOURCES_FILE?.trim();
-  const enforce = env.ENFORCE_SOURCE_OF_FUNDS === "true";
   if (!filePath) {
-    if (enforce) {
-      throw new ServiceUnavailableException("SOURCE_OF_FUNDS_NOT_CONFIGURED");
-    }
-    return;
+    throw new ServiceUnavailableException("SOURCE_OF_FUNDS_NOT_CONFIGURED");
   }
   let entries: unknown;
   try {
+    if ((statSync(filePath).mode & 0o022) !== 0) {
+      throw new ServiceUnavailableException(
+        "SOURCE_OF_FUNDS_FILE_PERMISSIONS_UNSAFE",
+      );
+    }
     entries = JSON.parse(readFileSync(filePath, "utf8"));
-  } catch {
+  } catch (err) {
+    if (err instanceof ServiceUnavailableException) throw err;
     throw new ServiceUnavailableException("SOURCE_OF_FUNDS_NOT_CONFIGURED");
   }
   const clientId = env.PAYOS_CLIENT_ID?.trim() ?? "";

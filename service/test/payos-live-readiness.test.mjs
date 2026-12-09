@@ -1,7 +1,7 @@
 import "reflect-metadata";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import beneficiaryModule from "../dist/payment-orders/beneficiary-snapshot.js";
@@ -59,7 +59,9 @@ test("ConfiguredBeneficiaryDirectory fails closed when registry file is missing 
   const dir = mkdtempSync(join(tmpdir(), "tv5-ben-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
-  const missingDir = new ConfiguredBeneficiaryDirectory(join(dir, "missing.json"));
+  const missingDir = new ConfiguredBeneficiaryDirectory(
+    join(dir, "missing.json"),
+  );
   assert.equal(await missingDir.resolveForOrder(sampleOrder()), null);
   assert.throws(
     () => buildBeneficiarySnapshot(sampleOrder(), null),
@@ -83,7 +85,9 @@ test("ConfiguredBeneficiaryDirectory fails closed when registry file is missing 
   );
   const pendingDir = new ConfiguredBeneficiaryDirectory(regPath);
   assert.equal(await pendingDir.resolveForOrder(sampleOrder()), null);
-  assert.ok(defaultBeneficiaryDirectory({}) instanceof UnavailableBeneficiaryDirectory);
+  assert.ok(
+    defaultBeneficiaryDirectory({}) instanceof UnavailableBeneficiaryDirectory,
+  );
 });
 
 test("ConfiguredBeneficiaryDirectory resolves verified supplier and rejects buyer self-payout", async (t) => {
@@ -113,6 +117,7 @@ test("ConfiguredBeneficiaryDirectory resolves verified supplier and rejects buye
         verifiedAt: "2026-12-09T00:00:00Z",
       },
     ]),
+    { mode: 0o600 },
   );
   const registry = new ConfiguredBeneficiaryDirectory(regPath);
   const resolved = await registry.resolveForOrder(sampleOrder());
@@ -120,6 +125,11 @@ test("ConfiguredBeneficiaryDirectory resolves verified supplier and rejects buye
   const snap = buildBeneficiarySnapshot(sampleOrder(), resolved);
   assert.equal(snap.maskedAccountNumber, "******6789");
   assert.equal(maskAccountNumber("1234"), "****");
+
+  // Group/world-writable registry file fails closed
+  chmodSync(regPath, 0o666);
+  assert.equal(await registry.resolveForOrder(sampleOrder()), null);
+  chmodSync(regPath, 0o600);
 
   const selfOrder = sampleOrder({ supplierId: "B010" });
   const selfBen = await registry.resolveForOrder(selfOrder);
@@ -144,16 +154,26 @@ test("assertSourceOfFundsAuthorized enforces org, payOS account, and approver al
         status: "ACTIVE",
       },
     ]),
+    { mode: 0o600 },
   );
 
-  // Enforced without file -> 503
+  // Mandatory even without any toggle flag -> 503
+  assert.throws(
+    () => assertSourceOfFundsAuthorized(realActor, sampleOrder(), {}),
+    /SOURCE_OF_FUNDS_NOT_CONFIGURED/,
+  );
+
+  // Group/world-writable funding file fails closed -> 503
+  chmodSync(file, 0o666);
   assert.throws(
     () =>
       assertSourceOfFundsAuthorized(realActor, sampleOrder(), {
-        ENFORCE_SOURCE_OF_FUNDS: "true",
+        FUNDING_SOURCES_FILE: file,
+        PAYOS_CLIENT_ID: "client-live-1",
       }),
-    /SOURCE_OF_FUNDS_NOT_CONFIGURED/,
+    /SOURCE_OF_FUNDS_FILE_PERMISSIONS_UNSAFE/,
   );
+  chmodSync(file, 0o600);
 
   // Authorized org & approver -> pass
   assert.doesNotThrow(() =>
@@ -166,20 +186,28 @@ test("assertSourceOfFundsAuthorized enforces org, payOS account, and approver al
   // Unauthorized org -> 403
   assert.throws(
     () =>
-      assertSourceOfFundsAuthorized(realActor, sampleOrder({ organizationId: "B999" }), {
-        FUNDING_SOURCES_FILE: file,
-        PAYOS_CLIENT_ID: "client-live-1",
-      }),
+      assertSourceOfFundsAuthorized(
+        realActor,
+        sampleOrder({ organizationId: "B999" }),
+        {
+          FUNDING_SOURCES_FILE: file,
+          PAYOS_CLIENT_ID: "client-live-1",
+        },
+      ),
     /SOURCE_ACCOUNT_NOT_AUTHORIZED/,
   );
 
   // Unauthorized finance approver -> 403
   assert.throws(
     () =>
-      assertSourceOfFundsAuthorized({ ...realActor, id: "u-fin-other" }, sampleOrder(), {
-        FUNDING_SOURCES_FILE: file,
-        PAYOS_CLIENT_ID: "client-live-1",
-      }),
+      assertSourceOfFundsAuthorized(
+        { ...realActor, id: "u-fin-other" },
+        sampleOrder(),
+        {
+          FUNDING_SOURCES_FILE: file,
+          PAYOS_CLIENT_ID: "client-live-1",
+        },
+      ),
     /APPROVER_NOT_AUTHORIZED_FOR_SOURCE/,
   );
 });
@@ -206,12 +234,28 @@ test("Live payout guards enforce disabled flag, missing credentials, demo reject
     LIVE_PAYOUT_MAX_AMOUNT_VND: "10000",
     LIVE_PAYOUT_DAILY_LIMIT_VND: "20000",
   });
-  assert.throws(() => assertTransactionLimit("10001", limits), /PAYOUT_AMOUNT_LIMIT_EXCEEDED/);
+  assert.throws(
+    () => assertTransactionLimit("10001", limits),
+    /PAYOUT_AMOUNT_LIMIT_EXCEEDED/,
+  );
 
   const tables = { [LIVE_PAYOUT_DAILY_USAGE]: [] };
-  reserveDailyPayoutLimitInTables(tables, "B010", "15000", limits.dailyLimitVnd, "2026-12-09T02:00:00Z");
+  reserveDailyPayoutLimitInTables(
+    tables,
+    "B010",
+    "15000",
+    limits.dailyLimitVnd,
+    "2026-12-09T02:00:00Z",
+  );
   assert.throws(
-    () => reserveDailyPayoutLimitInTables(tables, "B010", "6000", limits.dailyLimitVnd, "2026-12-09T02:05:00Z"),
+    () =>
+      reserveDailyPayoutLimitInTables(
+        tables,
+        "B010",
+        "6000",
+        limits.dailyLimitVnd,
+        "2026-12-09T02:05:00Z",
+      ),
     /DAILY_PAYOUT_LIMIT_EXCEEDED/,
   );
 
