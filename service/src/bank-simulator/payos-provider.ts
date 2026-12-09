@@ -110,6 +110,13 @@ export function mapPayOSPayoutToInternal(
   return { ...base, status: "PROCESSING" };
 }
 
+const UUID_V4_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+export function isValidPayOSIdempotencyKey(value: unknown): value is string {
+  return typeof value === "string" && UUID_V4_RE.test(value.trim());
+}
+
 @Injectable()
 export class PayOSBankProvider implements BankProvider {
   readonly name: BankProviderName = "PAYOS";
@@ -133,6 +140,10 @@ export class PayOSBankProvider implements BankProvider {
     if (!Number.isSafeInteger(amount) || amount <= 0) {
       throw new BadGatewayException("INVALID_PAYOUT_AMOUNT");
     }
+    const providerKey = request.providerIdempotencyKey?.trim();
+    if (!isValidPayOSIdempotencyKey(providerKey)) {
+      throw new BadGatewayException("PAYOS_INVALID_IDEMPOTENCY_KEY");
+    }
     const payout = await this.client.createPayout(
       {
         referenceId: request.referenceId,
@@ -141,7 +152,7 @@ export class PayOSBankProvider implements BankProvider {
         toBin: request.toBin,
         toAccountNumber: request.toAccountNumber,
       },
-      request.idempotencyKey,
+      providerKey,
     );
     const mapped = mapPayOSPayoutToInternal(payout, {
       referenceId: request.referenceId,

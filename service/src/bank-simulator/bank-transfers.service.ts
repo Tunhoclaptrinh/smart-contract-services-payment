@@ -69,6 +69,7 @@ type BankResult = Pick<
 export type TransferView = Omit<
   TransferIntent,
   | "idempotencyKey"
+  | "providerIdempotencyKey"
   | "inFlightUntil"
   | "recipientIds"
   | "recoveryLeaseOwner"
@@ -93,6 +94,7 @@ export class BankTransfersService {
   private view(row: TransferIntent): TransferView {
     const {
       idempotencyKey: _key,
+      providerIdempotencyKey: _providerKey,
       inFlightUntil: _lease,
       recipientIds: _recipients,
       recoveryLeaseOwner: _lockOwner,
@@ -196,6 +198,9 @@ export class BankTransfersService {
       orderId: order.id,
       transferId: null,
       idempotencyKey: `payment:${order.id}`,
+      ...(this.bank.name === "PAYOS"
+        ? { providerIdempotencyKey: randomUUID() }
+        : {}),
       amountVnd: order.amountVnd,
       provider: this.bank.name,
       ...(beneficiarySnapshot
@@ -319,6 +324,88 @@ export class BankTransfersService {
     return this.reconcile(orderId, actor);
   }
 
+  /**
+   * Audited recovery for an existing payOS intent rejected with error 605 before any
+   * payout was created. Preserves idempotencyKey, referenceId, requestPayload, and history.
+   */
+  async recoverRejectedPayosIntent(
+    orderId: string,
+    actor: Actor,
+    options: { confirmNoProviderPayout: boolean },
+  ): Promise<TransferView> {
+    if (!options?.confirmNoProviderPayout) {
+      throw new ConflictException("EXPLICIT_CONFIRMATION_REQUIRED");
+    }
+    const order = await this.order(orderId, actor);
+    const row = await this.transfer(orderId);
+    if (!row) throw new NotFoundException("TRANSFER_NOT_FOUND");
+    this.assertProvider(row);
+    if (row.provider !== "PAYOS") {
+      throw new ConflictException("BANK_PROVIDER_MISMATCH");
+    }
+    if (
+      row.status !== "PENDING" ||
+      row.providerPayoutId ||
+      (row.error !== "PAYOS_ERROR_605" &&
+        row.error !== "PAYOS_INVALID_IDEMPOTENCY_KEY")
+    ) {
+      throw new ConflictException("TRANSFER_NOT_ELIGIBLE_FOR_KEY_RECOVERY");
+    }
+
+    try {
+      const existing = await this.bank.byIdempotencyKey(row.idempotencyKey, {
+        providerPayoutId: row.providerPayoutId,
+        referenceId: row.referenceId ?? row.idempotencyKey,
+        orderId: order.id,
+        amountVnd: row.amountVnd,
+        toBin: row.beneficiarySnapshot?.bankBin,
+        toAccountNumber: row.beneficiarySnapshot?.bankAccountNumber,
+      });
+      return this.record(row, order, actor, existing);
+    } catch (error) {
+      if (!(error instanceof HttpException) || error.getStatus() !== 404) {
+        throw error;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const nextProviderKey = randomUUID();
+    return this.repo.transact(
+      [BANK_TRANSFER_INTENTS],
+      (tables) => {
+        const target = (tables[BANK_TRANSFER_INTENTS] as TransferIntent[]).find(
+          (item) => item.id === row.id,
+        )!;
+        if (target.status !== "PENDING" || target.providerPayoutId) {
+          throw new ConflictException("TRANSFER_NOT_ELIGIBLE_FOR_KEY_RECOVERY");
+        }
+        target.providerIdempotencyKey = nextProviderKey;
+        target.error = null;
+        target.recoveryStatus = "IDLE";
+        target.manualReconciliationRequired = false;
+        target.nextRetryAt = null;
+        target.lastRecoveryError = null;
+        target.history.push({
+          number: target.attempts,
+          actorId: actor.id,
+          at: now,
+          outcome: "RECOVERED_PROVIDER_IDEMPOTENCY_KEY",
+        });
+        target.version++;
+        target.updatedAt = now;
+        return this.view(target);
+      },
+      [
+        this.base.auditRecord(
+          "PAYMENT_TRANSFER_RECOVER_KEY",
+          BANK_TRANSFER_INTENTS,
+          row.id,
+          actor,
+        ),
+      ],
+    );
+  }
+
   private async claim(id: string, actor: Actor): Promise<TransferIntent> {
     return this.repo.transact(
       [BANK_TRANSFER_INTENTS],
@@ -363,6 +450,9 @@ export class BankTransfersService {
     try {
       const response = await this.bank.transfer({
         idempotencyKey: claimed.idempotencyKey,
+        ...(claimed.providerIdempotencyKey
+          ? { providerIdempotencyKey: claimed.providerIdempotencyKey }
+          : {}),
         orderId: claimed.orderId,
         amountVnd: claimed.amountVnd,
         ...(claimed.referenceId ? { referenceId: claimed.referenceId } : {}),

@@ -391,6 +391,7 @@ test("PayOSClient retains sanitized diagnostics for error 605 without exposing s
         assert.equal(body.payosCode, "605");
         assert.equal(body.payosDesc, "Channel or payout validation error");
         assert.equal(body.providerRequestId, "payos-req-605-trace");
+        assert.equal(body.errorCategory, "INVALID_PROVIDER_IDEMPOTENCY_KEY");
         const serialized = JSON.stringify(body);
         assert.equal(serialized.includes("secret-"), false);
         assert.equal(serialized.includes("999988881362"), false);
@@ -399,5 +400,244 @@ test("PayOSClient retains sanitized diagnostics for error 605 without exposing s
     );
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("PayOSBankProvider validates UUID v4 providerIdempotencyKey and BankTransfersService persists, reuses, and recovers rejected intents", async () => {
+  const { createServer } = await import("node:http");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { tmpdir } = await import("node:os");
+  const { BaseService, Repository } = await import("@sc/nest-common");
+  const { PayOSClient } = await import(
+    "../dist/bank-simulator/payos-client.js"
+  );
+  const { PayOSBankProvider, isValidPayOSIdempotencyKey } = await import(
+    "../dist/bank-simulator/payos-provider.js"
+  );
+  const { signPayOSData } = await import(
+    "../dist/bank-simulator/payos-signature.js"
+  );
+  const { BankTransfersService } = await import(
+    "../dist/bank-simulator/bank-transfers.service.js"
+  );
+  const { BANK_TRANSFER_INTENTS } = await import(
+    "../dist/bank-simulator/transfer-intent.js"
+  );
+  const { PAYMENT_ORDERS } = await import(
+    "../dist/payment-orders/payment-order.js"
+  );
+  const { PAYMENT_RESERVATION_INTENTS } = await import(
+    "../dist/payment-orders/reservation-intent.js"
+  );
+
+  const seenKeys = [];
+  const server = createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/v1/payouts") {
+      seenKeys.push(req.headers["x-idempotency-key"]);
+      const data = {
+        id: "batch_uuid_ok",
+        referenceId: "scw_orderuuid1",
+        approvalState: "COMPLETED",
+        transactions: [
+          {
+            id: "txn_uuid_ok",
+            referenceId: "scw_orderuuid1",
+            amount: 2000,
+            toBin: "970422",
+            toAccountNumber: "00001362",
+            state: "SUCCEEDED",
+            reference: "FT_UUID_OK",
+          },
+        ],
+      };
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "x-signature": signPayOSData(data, "test-checksum"),
+      });
+      res.end(JSON.stringify({ code: "00", desc: "success", data }));
+      return;
+    }
+    if (req.method === "GET" && req.url?.startsWith("/v1/payouts?referenceId=")) {
+      const data = { payouts: [] };
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "x-signature": signPayOSData(data, "test-checksum"),
+      });
+      res.end(JSON.stringify({ code: "00", desc: "success", data }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = server.address().port;
+  const dir = mkdtempSync(join(tmpdir(), "tv5-idem-recover-"));
+
+  const prevEnv = {
+    BANK_PROVIDER: process.env.BANK_PROVIDER,
+    LIVE_PAYOUT_ENABLED: process.env.LIVE_PAYOUT_ENABLED,
+    DEMO_LOGIN: process.env.DEMO_LOGIN,
+    PAYOS_CLIENT_ID: process.env.PAYOS_CLIENT_ID,
+    PAYOS_API_KEY: process.env.PAYOS_API_KEY,
+    PAYOS_CHECKSUM_KEY: process.env.PAYOS_CHECKSUM_KEY,
+    LIVE_PAYOUT_MAX_AMOUNT_VND: process.env.LIVE_PAYOUT_MAX_AMOUNT_VND,
+    LIVE_PAYOUT_DAILY_LIMIT_VND: process.env.LIVE_PAYOUT_DAILY_LIMIT_VND,
+    FUNDING_SOURCES_FILE: process.env.FUNDING_SOURCES_FILE,
+  };
+
+  try {
+    const client = new PayOSClient({
+      baseUrl: `http://127.0.0.1:${port}`,
+      clientId: "cid",
+      apiKey: "akey",
+      checksumKey: "test-checksum",
+      timeoutMs: 2000,
+    });
+    const provider = new PayOSBankProvider(client);
+
+    // 1. Invalid providerIdempotencyKey is rejected before HTTP call
+    await assert.rejects(
+      () =>
+        provider.transfer({
+          idempotencyKey: "payment:order-1",
+          providerIdempotencyKey: "payment:order-1",
+          orderId: "order-1",
+          amountVnd: "2000",
+          referenceId: "scw_order1",
+          description: "SCW TEST",
+          toBin: "970422",
+          toAccountNumber: "00001362",
+        }),
+      /PAYOS_INVALID_IDEMPOTENCY_KEY/,
+    );
+    assert.equal(seenKeys.length, 0);
+
+    // 2. Valid UUID v4 providerIdempotencyKey succeeds and is sent as x-idempotency-key
+    const fixedUuid = "550e8400-e29b-41d4-a716-446655440000";
+    assert.equal(isValidPayOSIdempotencyKey(fixedUuid), true);
+    const res = await provider.transfer({
+      idempotencyKey: "payment:order-uuid-1",
+      providerIdempotencyKey: fixedUuid,
+      orderId: "order-uuid-1",
+      amountVnd: "2000",
+      referenceId: "scw_orderuuid1",
+      description: "SCW TEST",
+      toBin: "970422",
+      toAccountNumber: "00001362",
+    });
+    assert.equal(res.status, "SETTLED");
+    assert.deepEqual(seenKeys, [fixedUuid]);
+
+    // 3. Audited recovery for existing 605 rejected intent preserves original key & assigns UUID v4
+    const repo = new Repository(join(dir, "db.json"));
+    const base = new BaseService(repo);
+    const orderId = "cc34c332-622a-4dc1-9c59-670687bc978d";
+    await repo.transact(
+      [PAYMENT_ORDERS, PAYMENT_RESERVATION_INTENTS, BANK_TRANSFER_INTENTS],
+      (tables) => {
+        tables[PAYMENT_ORDERS].push({
+          id: orderId,
+          version: 1,
+          createdAt: "2026-12-09T03:00:00Z",
+          updatedAt: "2026-12-09T03:00:00Z",
+          organizationId: "B010",
+          createdBy: "u-novaan-finance",
+          members: [],
+          contractId: "B010-2026-0001",
+          milestoneId: "B010-2026-0001:1",
+          amountVnd: "2000",
+          decision: {
+            evaluationId: "b83f507f-3350-4d91-a4fc-1881f0559e38",
+            decision: "RELEASE",
+            decisionSha256: "a".repeat(64),
+          },
+          status: "APPROVED",
+        });
+        tables[PAYMENT_RESERVATION_INTENTS].push({
+          id: "res-1",
+          version: 1,
+          createdAt: "2026-12-09T03:00:00Z",
+          updatedAt: "2026-12-09T03:00:00Z",
+          organizationId: "B010",
+          orderId,
+          milestoneId: "B010-2026-0001:1",
+          state: "CONFIRMED",
+        });
+        tables[BANK_TRANSFER_INTENTS].push({
+          id: "082fa6a5-639a-48d7-aea7-1017d7498ec1",
+          version: 1,
+          createdAt: "2026-12-09T03:22:45Z",
+          updatedAt: "2026-12-09T03:23:12Z",
+          organizationId: "B010",
+          orderId,
+          transferId: null,
+          idempotencyKey: `payment:${orderId}`,
+          amountVnd: "2000",
+          provider: "PAYOS",
+          referenceId: "scw_cc34c332622a4dc19c59670687bc978d",
+          requestPayload: {
+            referenceId: "scw_cc34c332622a4dc19c59670687bc978d",
+            amount: 2000,
+            description: "SCW B010-2026-0001:1",
+            toBin: "970422",
+            toAccountNumber: "00001362",
+          },
+          status: "PENDING",
+          attempts: 1,
+          reference: null,
+          error: "PAYOS_ERROR_605",
+          history: [
+            {
+              number: 1,
+              actorId: "u-novaan-finance",
+              at: "2026-12-09T03:22:45Z",
+              outcome: "PAYOS_ERROR_605",
+            },
+          ],
+          recoveryStatus: "MANUAL_RECONCILIATION_REQUIRED",
+          manualReconciliationRequired: true,
+        });
+      },
+    );
+
+    const svc = new BankTransfersService(
+      repo,
+      base,
+      provider,
+      { resolve: async () => ["u-novaan-finance"] },
+    );
+
+    await assert.rejects(
+      () =>
+        svc.recoverRejectedPayosIntent(orderId, realActor, {
+          confirmNoProviderPayout: false,
+        }),
+      /EXPLICIT_CONFIRMATION_REQUIRED/,
+    );
+
+    const recoveredView = await svc.recoverRejectedPayosIntent(
+      orderId,
+      realActor,
+      { confirmNoProviderPayout: true },
+    );
+    assert.equal(recoveredView.status, "PENDING");
+    assert.equal(recoveredView.recoveryStatus, "IDLE");
+    assert.equal(recoveredView.manualReconciliationRequired, false);
+    assert.equal("providerIdempotencyKey" in recoveredView, false);
+
+    const stored = (await repo.list(BANK_TRANSFER_INTENTS))[0];
+    assert.equal(stored.idempotencyKey, `payment:${orderId}`);
+    assert.equal(stored.referenceId, "scw_cc34c332622a4dc19c59670687bc978d");
+    assert.equal(isValidPayOSIdempotencyKey(stored.providerIdempotencyKey), true);
+    assert.equal(stored.history.length, 2);
+    assert.equal(
+      stored.history[1].outcome,
+      "RECOVERED_PROVIDER_IDEMPOTENCY_KEY",
+    );
+  } finally {
+    Object.assign(process.env, prevEnv);
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
   }
 });

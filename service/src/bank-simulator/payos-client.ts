@@ -464,6 +464,9 @@ export class PayOSClient {
           payosCode,
           payosDesc,
           providerRequestId,
+          ...(payosCode === "605"
+            ? { errorCategory: "INVALID_PROVIDER_IDEMPOTENCY_KEY" }
+            : {}),
         });
       }
 

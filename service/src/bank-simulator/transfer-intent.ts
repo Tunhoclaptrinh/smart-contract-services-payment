@@ -32,6 +32,7 @@ export interface TransferIntent extends RecordEntity {
   orderId: string;
   transferId: string | null;
   idempotencyKey: string;
+  providerIdempotencyKey?: string | null;
   amountVnd: string;
   provider?: BankProviderName;
   providerChannelId?: string | null;
