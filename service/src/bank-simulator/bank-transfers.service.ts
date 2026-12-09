@@ -39,6 +39,7 @@ import { BankProvider } from "./bank-provider";
 import {
   assertLivePayoutEnabled,
   assertNonDemoLivePayout,
+  assertSourceOfFundsAuthorized,
   assertTransactionLimit,
   LIVE_PAYOUT_DAILY_USAGE,
   reserveDailyPayoutLimitInTables,
@@ -166,6 +167,7 @@ export class BankTransfersService {
         await this.beneficiaries.resolveForOrder(order),
       );
       assertNonDemoLivePayout(actor, order, beneficiarySnapshot);
+      assertSourceOfFundsAuthorized(actor, order);
       assertTransactionLimit(order.amountVnd, limits);
       dailyLimitVnd = limits.dailyLimitVnd;
       referenceId = `scw_${order.id.replaceAll("-", "")}`;

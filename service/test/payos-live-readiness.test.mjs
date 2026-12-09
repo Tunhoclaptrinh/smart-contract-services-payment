@@ -1,0 +1,228 @@
+import "reflect-metadata";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import beneficiaryModule from "../dist/payment-orders/beneficiary-snapshot.js";
+import guardModule from "../dist/bank-simulator/live-payout-guard.js";
+import appModule from "../dist/app.js";
+
+const {
+  ConfiguredBeneficiaryDirectory,
+  UnavailableBeneficiaryDirectory,
+  buildBeneficiarySnapshot,
+  maskAccountNumber,
+} = beneficiaryModule;
+const {
+  assertLivePayoutEnabled,
+  assertNonDemoLivePayout,
+  assertSourceOfFundsAuthorized,
+  assertTransactionLimit,
+  reserveDailyPayoutLimitInTables,
+  LIVE_PAYOUT_DAILY_USAGE,
+} = guardModule;
+const { defaultBeneficiaryDirectory } = appModule;
+
+function sampleOrder(overrides = {}) {
+  return {
+    id: "11111111-1111-4111-8111-111111111111",
+    version: 1,
+    createdAt: "2026-12-09T02:00:00Z",
+    updatedAt: "2026-12-09T02:00:00Z",
+    organizationId: "B010",
+    supplierId: "S015",
+    createdBy: "u-fin-1",
+    members: [],
+    contractId: "B010-2026-9999",
+    milestoneId: "B010-2026-9999:1",
+    amountVnd: "2000",
+    decision: {
+      evaluationId: "22222222-2222-4222-8222-222222222222",
+      decision: "RELEASE",
+      decisionSha256: "a".repeat(64),
+    },
+    status: "APPROVED",
+    ...overrides,
+  };
+}
+
+const realActor = {
+  id: "u-fin-1",
+  email: "finance@novaan.vn",
+  role: "FINANCE_APPROVER",
+  organizationId: "B010",
+  permissions: ["payments:transfer"],
+};
+
+test("ConfiguredBeneficiaryDirectory fails closed when registry file is missing or unverified", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tv5-ben-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const missingDir = new ConfiguredBeneficiaryDirectory(join(dir, "missing.json"));
+  assert.equal(await missingDir.resolveForOrder(sampleOrder()), null);
+  assert.throws(
+    () => buildBeneficiarySnapshot(sampleOrder(), null),
+    /BENEFICIARY_VERIFICATION_MISSING/,
+  );
+
+  const regPath = join(dir, "beneficiaries.json");
+  writeFileSync(
+    regPath,
+    JSON.stringify([
+      {
+        beneficiaryOrganizationId: "S015",
+        bankBin: "970422",
+        bankAccountNumber: "0123456789",
+        verifiedAccountHolderName: "PHU MINH TECH",
+        verificationStatus: "PENDING",
+        verificationSource: "manual-kyb",
+        verifiedAt: "2026-12-09T00:00:00Z",
+      },
+    ]),
+  );
+  const pendingDir = new ConfiguredBeneficiaryDirectory(regPath);
+  assert.equal(await pendingDir.resolveForOrder(sampleOrder()), null);
+  assert.ok(defaultBeneficiaryDirectory({}) instanceof UnavailableBeneficiaryDirectory);
+});
+
+test("ConfiguredBeneficiaryDirectory resolves verified supplier and rejects buyer self-payout", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tv5-ben-ok-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const regPath = join(dir, "beneficiaries.json");
+  writeFileSync(
+    regPath,
+    JSON.stringify([
+      {
+        beneficiaryOrganizationId: "S015",
+        bankBin: "970422",
+        bankAccountNumber: "0123456789",
+        verifiedAccountHolderName: "PHU MINH TECH",
+        verificationStatus: "VERIFIED",
+        verificationSource: "kyb-registry",
+        verifiedAt: "2026-12-09T00:00:00Z",
+        isDemo: false,
+      },
+      {
+        beneficiaryOrganizationId: "B010",
+        bankBin: "970422",
+        bankAccountNumber: "9999888877",
+        verifiedAccountHolderName: "NOVA AN",
+        verificationStatus: "VERIFIED",
+        verificationSource: "kyb-registry",
+        verifiedAt: "2026-12-09T00:00:00Z",
+      },
+    ]),
+  );
+  const registry = new ConfiguredBeneficiaryDirectory(regPath);
+  const resolved = await registry.resolveForOrder(sampleOrder());
+  assert.ok(resolved);
+  const snap = buildBeneficiarySnapshot(sampleOrder(), resolved);
+  assert.equal(snap.maskedAccountNumber, "******6789");
+  assert.equal(maskAccountNumber("1234"), "****");
+
+  const selfOrder = sampleOrder({ supplierId: "B010" });
+  const selfBen = await registry.resolveForOrder(selfOrder);
+  assert.throws(
+    () => buildBeneficiarySnapshot(selfOrder, selfBen),
+    /BENEFICIARY_ORG_MISMATCH/,
+  );
+});
+
+test("assertSourceOfFundsAuthorized enforces org, payOS account, and approver allowlist", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "tv5-funds-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "funding.json");
+  writeFileSync(
+    file,
+    JSON.stringify([
+      {
+        organizationId: "B010",
+        provider: "PAYOS",
+        payoutAccountId: "client-live-1",
+        allowedApproverIds: ["u-fin-1"],
+        status: "ACTIVE",
+      },
+    ]),
+  );
+
+  // Enforced without file -> 503
+  assert.throws(
+    () =>
+      assertSourceOfFundsAuthorized(realActor, sampleOrder(), {
+        ENFORCE_SOURCE_OF_FUNDS: "true",
+      }),
+    /SOURCE_OF_FUNDS_NOT_CONFIGURED/,
+  );
+
+  // Authorized org & approver -> pass
+  assert.doesNotThrow(() =>
+    assertSourceOfFundsAuthorized(realActor, sampleOrder(), {
+      FUNDING_SOURCES_FILE: file,
+      PAYOS_CLIENT_ID: "client-live-1",
+    }),
+  );
+
+  // Unauthorized org -> 403
+  assert.throws(
+    () =>
+      assertSourceOfFundsAuthorized(realActor, sampleOrder({ organizationId: "B999" }), {
+        FUNDING_SOURCES_FILE: file,
+        PAYOS_CLIENT_ID: "client-live-1",
+      }),
+    /SOURCE_ACCOUNT_NOT_AUTHORIZED/,
+  );
+
+  // Unauthorized finance approver -> 403
+  assert.throws(
+    () =>
+      assertSourceOfFundsAuthorized({ ...realActor, id: "u-fin-other" }, sampleOrder(), {
+        FUNDING_SOURCES_FILE: file,
+        PAYOS_CLIENT_ID: "client-live-1",
+      }),
+    /APPROVER_NOT_AUTHORIZED_FOR_SOURCE/,
+  );
+});
+
+test("Live payout guards enforce disabled flag, missing credentials, demo rejection, and limits", () => {
+  assert.throws(
+    () => assertLivePayoutEnabled({ LIVE_PAYOUT_ENABLED: "false" }),
+    /LIVE_PAYOUT_DISABLED/,
+  );
+  assert.throws(
+    () =>
+      assertLivePayoutEnabled({
+        LIVE_PAYOUT_ENABLED: "true",
+        BANK_PROVIDER: "PAYOS",
+      }),
+    /PAYOS_CREDENTIALS_MISSING/,
+  );
+  const limits = assertLivePayoutEnabled({
+    LIVE_PAYOUT_ENABLED: "true",
+    BANK_PROVIDER: "PAYOS",
+    PAYOS_CLIENT_ID: "cid",
+    PAYOS_API_KEY: "key",
+    PAYOS_CHECKSUM_KEY: "chk",
+    LIVE_PAYOUT_MAX_AMOUNT_VND: "10000",
+    LIVE_PAYOUT_DAILY_LIMIT_VND: "20000",
+  });
+  assert.throws(() => assertTransactionLimit("10001", limits), /PAYOUT_AMOUNT_LIMIT_EXCEEDED/);
+
+  const tables = { [LIVE_PAYOUT_DAILY_USAGE]: [] };
+  reserveDailyPayoutLimitInTables(tables, "B010", "15000", limits.dailyLimitVnd, "2026-12-09T02:00:00Z");
+  assert.throws(
+    () => reserveDailyPayoutLimitInTables(tables, "B010", "6000", limits.dailyLimitVnd, "2026-12-09T02:05:00Z"),
+    /DAILY_PAYOUT_LIMIT_EXCEEDED/,
+  );
+
+  assert.throws(
+    () =>
+      assertNonDemoLivePayout(
+        realActor,
+        sampleOrder(),
+        { isDemo: false },
+        { DEMO_LOGIN: "true" },
+      ),
+    /DEMO_MODE_LIVE_PAYOUT_FORBIDDEN/,
+  );
+});

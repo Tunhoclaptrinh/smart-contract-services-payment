@@ -30,6 +30,7 @@ import {
 } from "./bank-simulator/settlement-recipients";
 import {
   BeneficiaryDirectory,
+  ConfiguredBeneficiaryDirectory,
   UnavailableBeneficiaryDirectory,
 } from "./payment-orders/beneficiary-snapshot";
 import { PaymentRecoveryWorker } from "./payment-orders/payment-recovery.worker";
@@ -69,11 +70,20 @@ export function paymentModule(
   return PaymentModule;
 }
 
+export function defaultBeneficiaryDirectory(
+  env: NodeJS.ProcessEnv = process.env,
+): BeneficiaryDirectory {
+  const path = env.BENEFICIARY_REGISTRY_FILE?.trim();
+  return path
+    ? new ConfiguredBeneficiaryDirectory(path)
+    : new UnavailableBeneficiaryDirectory();
+}
+
 export function startPaymentService(
   source: PayableMilestoneSource = new ReadOnlyPayableMilestoneSource(),
   bank: BankClient | BankProvider = new BankClient(),
   recipients: SettlementRecipients = new AuthenticatedApproverRecipients(),
-  beneficiaries: BeneficiaryDirectory = new UnavailableBeneficiaryDirectory(),
+  beneficiaries: BeneficiaryDirectory = defaultBeneficiaryDirectory(),
 ): Promise<INestApplication> {
   return bootstrapService({
     module: paymentModule(source, bank, recipients, beneficiaries),

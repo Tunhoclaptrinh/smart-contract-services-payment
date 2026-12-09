@@ -49,6 +49,7 @@ export interface DecisionReference {
 
 export interface PaymentOrder extends RecordEntity {
   organizationId: string;
+  supplierId?: string;
   createdBy: string;
   members: PaymentMember[];
   contractId: string;
