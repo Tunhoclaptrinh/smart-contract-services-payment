@@ -36,9 +36,11 @@ import {
 } from "../payment-orders/payment-order";
 import { type BankTransferResponse } from "./bank-client";
 import { BankProvider } from "./bank-provider";
+import { isValidPayOSIdempotencyKey } from "./payos-provider";
 import {
   assertLivePayoutEnabled,
   assertNonDemoLivePayout,
+  assertSourceOfFundsAuthorized,
   assertTransactionLimit,
   LIVE_PAYOUT_DAILY_USAGE,
   reserveDailyPayoutLimitInTables,
@@ -68,6 +70,7 @@ type BankResult = Pick<
 export type TransferView = Omit<
   TransferIntent,
   | "idempotencyKey"
+  | "providerIdempotencyKey"
   | "inFlightUntil"
   | "recipientIds"
   | "recoveryLeaseOwner"
@@ -92,6 +95,7 @@ export class BankTransfersService {
   private view(row: TransferIntent): TransferView {
     const {
       idempotencyKey: _key,
+      providerIdempotencyKey: _providerKey,
       inFlightUntil: _lease,
       recipientIds: _recipients,
       recoveryLeaseOwner: _lockOwner,
@@ -105,6 +109,9 @@ export class BankTransfersService {
 
   private assertProvider(intent: TransferIntent) {
     const intentProvider = intent.provider ?? "SIMULATOR";
+    // Historical payOS payout records are history: readable, never mutable.
+    if (intentProvider === "PAYOS")
+      throw new ConflictException("LEGACY_PAYOUT_READ_ONLY");
     if (intentProvider !== this.bank.name) {
       throw new ConflictException("BANK_PROVIDER_MISMATCH");
     }
@@ -135,7 +142,13 @@ export class BankTransfersService {
       throw new ConflictException("ORDER_NOT_CONFIRMED");
   }
 
-  async send(orderId: string, actor: Actor): Promise<TransferView> {
+  async send(
+    orderId: string,
+    actor: Actor,
+    token?: string,
+  ): Promise<TransferView> {
+    if (this.bank.name === "PAYOS_QR")
+      throw new ConflictException("USE_QR_COLLECTION");
     const order = await this.order(orderId, actor);
     await this.confirmed(orderId);
     const recipientIds = checkedRecipients(
@@ -163,9 +176,10 @@ export class BankTransfersService {
       }
       beneficiarySnapshot = buildBeneficiarySnapshot(
         order,
-        await this.beneficiaries.resolveForOrder(order),
+        await this.beneficiaries.resolveForOrder(order, token),
       );
       assertNonDemoLivePayout(actor, order, beneficiarySnapshot);
+      assertSourceOfFundsAuthorized(actor, order);
       assertTransactionLimit(order.amountVnd, limits);
       dailyLimitVnd = limits.dailyLimitVnd;
       referenceId = `scw_${order.id.replaceAll("-", "")}`;
@@ -190,6 +204,9 @@ export class BankTransfersService {
       orderId: order.id,
       transferId: null,
       idempotencyKey: `payment:${order.id}`,
+      ...(this.bank.name === "PAYOS"
+        ? { providerIdempotencyKey: randomUUID() }
+        : {}),
       amountVnd: order.amountVnd,
       provider: this.bank.name,
       ...(beneficiarySnapshot
@@ -277,6 +294,7 @@ export class BankTransfersService {
     row: TransferIntent,
     order: PaymentOrder,
     actor: Actor,
+    options?: { allowRecoveredDispatch?: boolean; token?: string },
   ): Promise<TransferView> {
     this.assertProvider(row);
     if (row.status === "SETTLED" || row.status === "FAILED")
@@ -297,23 +315,154 @@ export class BankTransfersService {
       if (row.inFlightUntil && row.inFlightUntil > Date.now())
         return this.view(row);
       if (this.bank.name === "PAYOS" && row.attempts > 0) {
-        throw new ServiceUnavailableException(
-          "PAYOS_LOOKUP_NOT_FOUND_AMBIGUOUS",
+        const eligibleRecoveredDispatch =
+          options?.allowRecoveredDispatch === true &&
+          actor.role === "FINANCE_APPROVER" &&
+          actor.id !== "system" &&
+          order.status === "APPROVED" &&
+          row.recoveredDispatchAuthorized === true &&
+          isValidPayOSIdempotencyKey(row.providerIdempotencyKey) &&
+          row.status === "PENDING" &&
+          !row.providerPayoutId &&
+          row.history.some((h) => h.outcome === "PAYOS_ERROR_605") &&
+          row.history.some(
+            (h) => h.outcome === "RECOVERED_PROVIDER_IDEMPOTENCY_KEY",
+          );
+        if (!eligibleRecoveredDispatch) {
+          throw new ServiceUnavailableException(
+            "PAYOS_LOOKUP_NOT_FOUND_AMBIGUOUS",
+          );
+        }
+        await this.confirmed(order.id);
+        const limits = assertLivePayoutEnabled();
+        const beneficiary = buildBeneficiarySnapshot(
+          order,
+          await this.beneficiaries.resolveForOrder(order, options.token),
         );
+        assertNonDemoLivePayout(actor, order, beneficiary);
+        assertSourceOfFundsAuthorized(actor, order);
+        assertTransactionLimit(row.amountVnd, limits);
+        return this.dispatch(row, order, actor, {
+          consumeRecoveredDispatch: true,
+        });
       }
       return this.dispatch(row, order, actor);
     }
     return this.record(row, order, actor, remote);
   }
 
-  async retry(orderId: string, actor: Actor): Promise<TransferView> {
-    const current = await this.get(orderId, actor);
-    if (current.status === "SETTLED" || current.status === "FAILED")
+  async retry(
+    orderId: string,
+    actor: Actor,
+    token?: string,
+  ): Promise<TransferView> {
+    const order = await this.order(orderId, actor);
+    const row = await this.transfer(orderId);
+    if (!row) throw new NotFoundException("TRANSFER_NOT_FOUND");
+    if (row.status === "SETTLED" || row.status === "FAILED")
       throw new ConflictException("TRANSFER_FINAL");
-    return this.reconcile(orderId, actor);
+    return this.reconcileIntent(row, order, actor, {
+      allowRecoveredDispatch: true,
+      token,
+    });
   }
 
-  private async claim(id: string, actor: Actor): Promise<TransferIntent> {
+  /**
+   * Audited recovery for an existing payOS intent rejected with error 605 before any
+   * payout was created. Preserves idempotencyKey, referenceId, requestPayload, and history.
+   */
+  async recoverRejectedPayosIntent(
+    orderId: string,
+    actor: Actor,
+    options: { confirmNoProviderPayout: boolean },
+  ): Promise<TransferView> {
+    if (!options?.confirmNoProviderPayout) {
+      throw new ConflictException("EXPLICIT_CONFIRMATION_REQUIRED");
+    }
+    const order = await this.order(orderId, actor);
+    const row = await this.transfer(orderId);
+    if (!row) throw new NotFoundException("TRANSFER_NOT_FOUND");
+    this.assertProvider(row);
+    if (row.provider !== "PAYOS") {
+      throw new ConflictException("BANK_PROVIDER_MISMATCH");
+    }
+    const had605 = row.history.some((h) => h.outcome === "PAYOS_ERROR_605");
+    if (
+      row.status !== "PENDING" ||
+      row.providerPayoutId ||
+      (!had605 &&
+        row.error !== "PAYOS_ERROR_605" &&
+        row.error !== "PAYOS_INVALID_IDEMPOTENCY_KEY")
+    ) {
+      throw new ConflictException("TRANSFER_NOT_ELIGIBLE_FOR_KEY_RECOVERY");
+    }
+
+    try {
+      const existing = await this.bank.byIdempotencyKey(row.idempotencyKey, {
+        providerPayoutId: row.providerPayoutId,
+        referenceId: row.referenceId ?? row.idempotencyKey,
+        orderId: order.id,
+        amountVnd: row.amountVnd,
+        toBin: row.beneficiarySnapshot?.bankBin,
+        toAccountNumber: row.beneficiarySnapshot?.bankAccountNumber,
+      });
+      return this.record(row, order, actor, existing);
+    } catch (error) {
+      if (!(error instanceof HttpException) || error.getStatus() !== 404) {
+        throw error;
+      }
+    }
+
+    const now = new Date().toISOString();
+    const nextProviderKey = randomUUID();
+    return this.repo.transact(
+      [BANK_TRANSFER_INTENTS],
+      (tables) => {
+        const target = (tables[BANK_TRANSFER_INTENTS] as TransferIntent[]).find(
+          (item) => item.id === row.id,
+        )!;
+        if (target.status !== "PENDING" || target.providerPayoutId) {
+          throw new ConflictException("TRANSFER_NOT_ELIGIBLE_FOR_KEY_RECOVERY");
+        }
+        target.providerIdempotencyKey = isValidPayOSIdempotencyKey(
+          target.providerIdempotencyKey,
+        )
+          ? target.providerIdempotencyKey
+          : nextProviderKey;
+        target.recoveredDispatchAuthorized = true;
+        target.recoveredDispatchAuthorizedAt = now;
+        target.recoveredDispatchAuthorizedBy = actor.id;
+        target.error = null;
+        target.recoveryStatus = "IDLE";
+        target.manualReconciliationRequired = false;
+        target.nextRetryAt = null;
+        target.lastRecoveryError = null;
+        target.history.push({
+          number: target.attempts,
+          actorId: actor.id,
+          at: now,
+          outcome: "RECOVERED_PROVIDER_IDEMPOTENCY_KEY",
+        });
+        target.version++;
+        target.updatedAt = now;
+        return this.view(target);
+      },
+      [
+        this.base.auditRecord(
+          "PAYMENT_TRANSFER_RECOVER_KEY",
+          BANK_TRANSFER_INTENTS,
+          row.id,
+          actor,
+        ),
+      ],
+    );
+  }
+
+  private async claim(
+    id: string,
+    actor: Actor,
+    options?: { consumeRecoveredDispatch?: boolean },
+  ): Promise<TransferIntent> {
     return this.repo.transact(
       [BANK_TRANSFER_INTENTS],
       (tables) => {
@@ -324,6 +473,12 @@ export class BankTransfersService {
           throw new ConflictException("TRANSFER_FINAL");
         if (row.inFlightUntil && row.inFlightUntil > Date.now())
           throw new ConflictException("TRANSFER_IN_PROGRESS");
+        if (options?.consumeRecoveredDispatch) {
+          if (!row.recoveredDispatchAuthorized) {
+            throw new ConflictException("RECOVERED_DISPATCH_ALREADY_CONSUMED");
+          }
+          row.recoveredDispatchAuthorized = false;
+        }
         row.inFlightUntil = Date.now() + 10_000;
         row.attempts++;
         row.history.push({
@@ -351,12 +506,16 @@ export class BankTransfersService {
     intent: TransferIntent,
     order: PaymentOrder,
     actor: Actor,
+    options?: { consumeRecoveredDispatch?: boolean },
   ): Promise<TransferView> {
     this.assertProvider(intent);
-    const claimed = await this.claim(intent.id, actor);
+    const claimed = await this.claim(intent.id, actor, options);
     try {
       const response = await this.bank.transfer({
         idempotencyKey: claimed.idempotencyKey,
+        ...(claimed.providerIdempotencyKey
+          ? { providerIdempotencyKey: claimed.providerIdempotencyKey }
+          : {}),
         orderId: claimed.orderId,
         amountVnd: claimed.amountVnd,
         ...(claimed.referenceId ? { referenceId: claimed.referenceId } : {}),

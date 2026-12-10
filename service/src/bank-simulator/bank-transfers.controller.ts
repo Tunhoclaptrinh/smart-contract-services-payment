@@ -1,4 +1,12 @@
-import { Controller, Get, HttpCode, Inject, Param, Post } from "@nestjs/common";
+import {
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  Inject,
+  Param,
+  Post,
+} from "@nestjs/common";
 import { CurrentUser, RequirePermission, type Actor } from "@sc/nest-common";
 import { PAYMENT_PERMISSION } from "../payment-orders/payment-order";
 import { BankTransfersService } from "./bank-transfers.service";
@@ -13,8 +21,16 @@ export class BankTransfersController {
   @Post()
   @HttpCode(200)
   @RequirePermission(PAYMENT_PERMISSION)
-  send(@Param("orderId") orderId: string, @CurrentUser() actor: Actor) {
-    return this.transfers.send(orderId, actor);
+  send(
+    @Param("orderId") orderId: string,
+    @CurrentUser() actor: Actor,
+    @Headers("authorization") authorization?: string,
+  ) {
+    return this.transfers.send(
+      orderId,
+      actor,
+      authorization?.replace(/^Bearer\s+/i, ""),
+    );
   }
 
   @Get()
@@ -39,7 +55,15 @@ export class BankTransfersController {
   @Post("retry")
   @HttpCode(200)
   @RequirePermission(PAYMENT_PERMISSION)
-  retry(@Param("orderId") orderId: string, @CurrentUser() actor: Actor) {
-    return this.transfers.retry(orderId, actor);
+  retry(
+    @Param("orderId") orderId: string,
+    @CurrentUser() actor: Actor,
+    @Headers("authorization") authorization?: string,
+  ) {
+    return this.transfers.retry(
+      orderId,
+      actor,
+      authorization?.replace(/^Bearer\s+/i, ""),
+    );
   }
 }

@@ -13,6 +13,7 @@ export const BANK_CLIENT_DEFAULTS = {
 
 export interface BankTransferRequest {
   idempotencyKey: string;
+  providerIdempotencyKey?: string;
   orderId: string;
   amountVnd: string;
   referenceId?: string;

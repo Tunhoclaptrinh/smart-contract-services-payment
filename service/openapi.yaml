@@ -32,6 +32,7 @@ security:
 tags:
   - name: payment-orders
   - name: bank-transfers
+  - name: qr-collection
 paths:
   /health:
     get:
@@ -483,6 +484,167 @@ paths:
         "503": { description: Bank unavailable or circuit open. }
         "504": { description: Bank timeout; result remains uncertain. }
 
+  /payment-orders/{orderId}/qr-collection/mode:
+    parameters:
+      - {
+          name: orderId,
+          in: path,
+          required: true,
+          schema: { type: string, format: uuid },
+        }
+    get:
+      tags: [qr-collection]
+      summary: Settlement mode of this deployment (QR collection or simulator)
+      x-permission: payments:transfer
+      responses:
+        "200":
+          {
+            description: "`{ mode: QR | SIMULATOR, qr: boolean, simulator: boolean, supplierPayout: false }`. `mode` is QR when `PAYOS_QR_ENABLED=true` (or `BANK_PROVIDER=PAYOS_QR`), otherwise SIMULATOR; `qr` and `simulator` are the two sides of that switch.",
+          }
+
+  /payment-orders/{orderId}/qr-collection:
+    parameters:
+      - {
+          name: orderId,
+          in: path,
+          required: true,
+          schema: { type: string, format: uuid },
+        }
+    post:
+      tags: [qr-collection]
+      summary: Create (or replay) the payOS QR collection of a confirmed order
+      description: >
+        COLLECTION, not payout. Creates a payOS payment link whose QR the payer scans; the money
+        reaches the TV5 payOS channel, never the supplier. Idempotent: one intent per order.
+        An expired or cancelled QR may be replaced by a new one (new orderCode, same intent).
+        A paid QR makes the intent `COLLECTED` and emits `payment.collected` (audit only): it never
+        emits `payment.settled` and never completes the milestone. Finance Approver only.
+      x-permission: payments:transfer
+      responses:
+        "200":
+          {
+            description: "QR collection state",
+            content:
+              {
+                application/json:
+                  {
+                    schema:
+                      { $ref: "#/components/schemas/QrCollectionEnvelope" },
+                  },
+              },
+          }
+        "401":
+          { description: "`AUTHENTICATION_REQUIRED` or `INVALID_SESSION`." }
+        "403": { description: "`PERMISSION_DENIED`." }
+        "404": { description: "`RECORD_NOT_FOUND`." }
+        "409":
+          {
+            description: "`QR_COLLECTION_DISABLED`, `ORDER_NOT_CONFIRMED`, `INVALID_PINNED_DECISION`, `TRANSFER_EXISTS` (the order already has a simulator transfer), `TRANSFER_FINAL`, `LEGACY_PAYOUT_READ_ONLY` or `MANUAL_RECONCILIATION_REQUIRED`.",
+          }
+        "502":
+          {
+            description: "`PAYOS_*` upstream error or `PAYOS_INVALID_RESPONSE_SIGNATURE`.",
+          }
+        "503":
+          {
+            description: "`UPSTREAM_CIRCUIT_OPEN:payos`, `PAYOS_UNREACHABLE` or `PAYOS_RATE_LIMITED`.",
+          }
+    get:
+      tags: [qr-collection]
+      summary: Read the stored QR collection (no call to payOS)
+      x-permission: payments:transfer
+      responses:
+        "200":
+          {
+            description: "QR collection state",
+            content:
+              {
+                application/json:
+                  {
+                    schema:
+                      { $ref: "#/components/schemas/QrCollectionEnvelope" },
+                  },
+              },
+          }
+        "404": { description: "`RECORD_NOT_FOUND` or `TRANSFER_NOT_FOUND`." }
+
+  /payment-orders/{orderId}/qr-collection/reconcile:
+    parameters:
+      - {
+          name: orderId,
+          in: path,
+          required: true,
+          schema: { type: string, format: uuid },
+        }
+    post:
+      tags: [qr-collection]
+      summary: Look the payment link up at payOS (GET /v2/payment-requests/{id}) and apply the result
+      x-permission: payments:transfer
+      responses:
+        "200":
+          {
+            description: "QR collection state",
+            content:
+              {
+                application/json:
+                  {
+                    schema:
+                      { $ref: "#/components/schemas/QrCollectionEnvelope" },
+                  },
+              },
+          }
+        "404": { description: "`RECORD_NOT_FOUND` or `TRANSFER_NOT_FOUND`." }
+        "409":
+          {
+            description: "`QR_COLLECTION_DISABLED`, `TRANSFER_EXISTS` or `LEGACY_PAYOUT_READ_ONLY`.",
+          }
+
+  /payment-orders/{orderId}/qr-collection/cancel:
+    parameters:
+      - {
+          name: orderId,
+          in: path,
+          required: true,
+          schema: { type: string, format: uuid },
+        }
+    post:
+      tags: [qr-collection]
+      summary: Cancel an unpaid QR (a payment that landed first wins; then `TRANSFER_FINAL`)
+      x-permission: payments:transfer
+      responses:
+        "200":
+          {
+            description: "QR collection state",
+            content:
+              {
+                application/json:
+                  {
+                    schema:
+                      { $ref: "#/components/schemas/QrCollectionEnvelope" },
+                  },
+              },
+          }
+        "409":
+          {
+            description: "`TRANSFER_FINAL`, `QR_COLLECTION_DISABLED`, `TRANSFER_EXISTS` or `LEGACY_PAYOUT_READ_ONLY`.",
+          }
+
+  /payos/webhook:
+    post:
+      tags: [qr-collection]
+      summary: payOS payment webhook
+      description: >
+        Public route: no bearer token. Authentic only if `signature` is the HMAC-SHA256 (payOS
+        payment-channel canonicalisation) of `data` with the channel checksum key; otherwise 401
+        `PAYOS_WEBHOOK_SIGNATURE_INVALID`. A well-signed call always answers 200 (payOS retries
+        otherwise): `APPLIED`, `DUPLICATE_IGNORED` (dedup key orderCode+paymentLinkId+reference+amount),
+        `UNKNOWN_ORDER_CODE`, `NOT_SUCCESS_IGNORED` or `MISMATCH_FLAGGED` (amount/link differs; the
+        intent is flagged for manual reconciliation and never collected).
+      security: []
+      responses:
+        "200": { description: "`{ ok: true, result }`" }
+        "401": { description: "`PAYOS_WEBHOOK_SIGNATURE_INVALID`." }
+
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer, bearerFormat: JWT }
@@ -533,7 +695,12 @@ components:
         organizationId: { type: string }
         transferId: { type: [string, "null"] }
         amountVnd: { $ref: "#/components/schemas/Vnd" }
-        status: { type: string, enum: [PENDING, PROCESSING, SETTLED, FAILED] }
+        status:
+          {
+            type: string,
+            enum: [PENDING, PROCESSING, SETTLED, FAILED, COLLECTED],
+            description: "COLLECTED = a paid payOS QR (collection). It is NOT SETTLED: the supplier was not paid.",
+          }
         attempts: { type: integer, minimum: 0 }
         reference: { type: [string, "null"] }
         error: { type: [string, "null"] }
@@ -556,6 +723,62 @@ components:
       properties:
         success: { const: true }
         data: { $ref: "#/components/schemas/BankTransfer" }
+        requestId: { type: string }
+    QrCollection:
+      allOf:
+        - $ref: "#/components/schemas/BankTransfer"
+        - type: object
+          required:
+            [
+              provider,
+              orderCode,
+              paymentLinkId,
+              checkoutUrl,
+              qrCode,
+              collectionStatus,
+              supplierPaid,
+              notice,
+            ]
+          properties:
+            provider: { const: PAYOS_QR }
+            orderCode: { type: integer, description: payOS orderCode }
+            paymentLinkId: { type: [string, "null"] }
+            checkoutUrl: { type: [string, "null"] }
+            qrCode:
+              {
+                type: [string, "null"],
+                description: VietQR payload string; the UI renders it as a QR image,
+              }
+            collectionStatus:
+              {
+                type: string,
+                enum:
+                  [
+                    PENDING,
+                    PROCESSING,
+                    PAID,
+                    CANCELLED,
+                    EXPIRED,
+                    UNDERPAID,
+                    FAILED,
+                  ],
+              }
+            collectionExpiresAt: { type: [string, "null"], format: date-time }
+            paidAmountVnd: { type: [string, "null"] }
+            paidAt: { type: [string, "null"] }
+            previousOrderCodes: { type: array, items: { type: integer } }
+            supplierPaid:
+              {
+                const: false,
+                description: A QR collection never pays the supplier.,
+              }
+            notice: { const: QR_COLLECTION_ONLY_NOT_SUPPLIER_PAYOUT }
+    QrCollectionEnvelope:
+      type: object
+      required: [success, data, requestId]
+      properties:
+        success: { const: true }
+        data: { $ref: "#/components/schemas/QrCollection" }
         requestId: { type: string }
     BankTransferHistoryEnvelope:
       type: object

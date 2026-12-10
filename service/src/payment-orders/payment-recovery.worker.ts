@@ -10,6 +10,7 @@ import {
 import { Repository } from "@sc/nest-common";
 import { randomUUID } from "node:crypto";
 import { BankTransfersService } from "../bank-simulator/bank-transfers.service";
+import { PaymentCollectionsService } from "../bank-simulator/payment-collections.service";
 import {
   BANK_TRANSFER_INTENTS,
   type TransferIntent,
@@ -108,6 +109,9 @@ export class PaymentRecoveryWorker implements OnModuleInit, OnModuleDestroy {
     @Optional()
     @Inject(PAYMENT_RECOVERY_CONFIG)
     config?: Partial<PaymentRecoveryConfig>,
+    @Optional()
+    @Inject(PaymentCollectionsService)
+    private readonly collections?: PaymentCollectionsService,
   ) {
     const defaults = paymentRecoveryConfigFromEnv();
     this.config = { ...defaults, ...config };
@@ -205,12 +209,18 @@ export class PaymentRecoveryWorker implements OnModuleInit, OnModuleDestroy {
           if (escalated) summary.manualEscalations++;
           continue;
         }
-        const view = await this.transfers.reconcileIntent(
-          claimed,
-          order,
-          recoverySystemActor(claimed.organizationId),
-        );
-        if (view.status !== "SETTLED" && view.status !== "FAILED") {
+        const actor = recoverySystemActor(claimed.organizationId);
+        if (claimed.provider === "PAYOS_QR" && !this.collections)
+          throw new Error("COLLECTIONS_SERVICE_UNAVAILABLE");
+        const view =
+          claimed.provider === "PAYOS_QR"
+            ? await this.collections!.reconcileIntent(claimed, order, actor)
+            : await this.transfers.reconcileIntent(claimed, order, actor);
+        if (
+          view.status !== "SETTLED" &&
+          view.status !== "FAILED" &&
+          view.status !== "COLLECTED"
+        ) {
           const escalated = await this.recordFailure(
             BANK_TRANSFER_INTENTS,
             claimed.id,
@@ -242,7 +252,14 @@ export class PaymentRecoveryWorker implements OnModuleInit, OnModuleDestroy {
   }
 
   private isTransferDue(row: TransferIntent, now: number): boolean {
-    if (row.status === "SETTLED" || row.status === "FAILED") return false;
+    if (
+      row.status === "SETTLED" ||
+      row.status === "FAILED" ||
+      row.status === "COLLECTED"
+    )
+      return false;
+    // Retired payout rows are read-only history: nothing may reconcile them.
+    if (row.provider === "PAYOS") return false;
     if (row.manualReconciliationRequired) return false;
     if (row.nextRetryAt && Date.parse(row.nextRetryAt) > now) return false;
     if (row.recoveryLeaseUntil && row.recoveryLeaseUntil > now) return false;

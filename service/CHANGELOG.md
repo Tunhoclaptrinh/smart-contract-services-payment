@@ -3,6 +3,30 @@
 Thay đổi của service này; mới nhất ở trên. `CHANGELOG.md` ở gốc repo là của phần nền (kéo từ repo
 cha), không ghi vào đó để khỏi xung đột khi đồng bộ.
 
+## 2026-12-10 — Phase 2.26: payOS QR (thu tiền) thay payOS Payout
+
+- Thêm provider `PAYOS_QR` (`BANK_PROVIDER=PAYOS_QR`): tạo payment link qua `POST /v2/payment-requests`,
+  đối soát `GET /v2/payment-requests/{id}`, hủy, webhook `POST /api/v1/payos/webhook` (công khai, xác
+  thực bằng HMAC trên `data`). Khóa kênh thanh toán đọc từ `PAYOS_QR_*` (rơi về `PAYOS_*`).
+- **Thu tiền QR không phải chi cho nhà cung cấp.** QR đã trả → intent `COLLECTED` (không phải
+  `SETTLED`), sự kiện `payment.collected` (chỉ audit); không bao giờ phát `payment.settled`, không
+  hoàn tất mốc. PaymentOrder vẫn `APPROVED`. Mọi view có `supplierPaid:false`.
+- Endpoint mới: `/payment-orders/{id}/qr-collection` (POST tạo/phát lại, GET, `/reconcile`, `/cancel`,
+  `/mode`). QR hết hạn/đã hủy được thay bằng QR mới trên cùng intent (orderCode mới, giữ
+  `previousOrderCodes`). Webhook chống trùng bằng `payos-webhook-events` (khóa
+  orderCode+paymentLinkId+reference+amount); số tiền lệch → `manualReconciliationRequired`, không bao giờ `COLLECTED`.
+- `RecoveryWorker` đối soát intent `PAYOS_QR` đang chờ bằng GET; hết hạn → `FAILED` + `payment.collection_failed`.
+- Payout payOS đã nghỉ hưu: `BANK_PROVIDER=PAYOS` không khởi động (`PAYOS_PAYOUT_RETIRED`);
+  `LIVE_PAYOUT_ENABLED=true` bị từ chối. Bản ghi cũ `provider:"PAYOS"` chỉ đọc
+  (`LEGACY_PAYOUT_READ_ONLY` cho mọi thao tác ghi). `POST bank-transfers` ở chế độ QR → `USE_QR_COLLECTION`.
+- Chỉ mục duy nhất `records_payment_qr_ordercode` trên `bank-transfer-intents.orderCode` (thêm, không đổi dữ liệu cũ).
+- **Cờ bật QR thật:** `PAYOS_QR_ENABLED=true` → thu tiền bằng QR payOS thay cho simulator (tương đương
+  `BANK_PROVIDER=PAYOS_QR`); `false` hoặc không đặt → chỉ simulator. Hai cách đặt phải khớp
+  (`BANK_PROVIDER=PAYOS_QR` + `PAYOS_QR_ENABLED=false` hoặc giá trị lạ → không khởi động). Bật mà thiếu
+  khóa payOS → không khởi động. Mọi lệnh chi trong môi trường đó dùng cùng một chế độ; cờ tắt thì endpoint
+  QR và webhook trả `QR_COLLECTION_DISABLED`. `/qr-collection/mode` trả `{mode, qr, simulator}`.
+- Test: `payos-qr.test.mjs` (18 test, payOS giả cục bộ); 5 test payout cũ chuyển sang `skip` có lý do.
+
 ## 2026-12-08 — Phase 2.18 (Hardening): Live Provider SDK Comparison & Signature Verification
 
 - Sửa `PayOSClient.getAccountBalance()` hỗ trợ `balance` dạng chuỗi số nguyên chuẩn payOS

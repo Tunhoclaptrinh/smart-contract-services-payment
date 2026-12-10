@@ -112,12 +112,19 @@ export class FakeSource extends PayableMilestoneSource {
   }
 }
 
-export async function serve(source, bank, recipients, beneficiaries) {
+export async function serve(
+  source,
+  bank,
+  recipients,
+  beneficiaries,
+  collectionClient,
+) {
   const app = await startPaymentService(
     source,
     bank,
     recipients,
     beneficiaries,
+    collectionClient,
   );
   const base = `${await app.getUrl()}/api/v1`;
   const call = async (

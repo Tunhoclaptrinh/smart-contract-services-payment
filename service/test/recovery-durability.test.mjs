@@ -126,7 +126,7 @@ async function mockExecutionServer(t, handler) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-test("BankProvider defaults to SIMULATOR with LIVE_PAYOUT_ENABLED=false and fails closed on live/PAYOS", () => {
+test("BankProvider defaults to SIMULATOR with LIVE_PAYOUT_ENABLED=false and fails closed on live/PAYOS (payout retired)", () => {
   assert.deepEqual(bankProviderConfigFromEnv({}), {
     provider: "SIMULATOR",
     livePayoutEnabled: false,
@@ -137,7 +137,7 @@ test("BankProvider defaults to SIMULATOR with LIVE_PAYOUT_ENABLED=false and fail
 
   assert.throws(
     () => resolveBankProvider(new BankClient(), { BANK_PROVIDER: "PAYOS" }),
-    /LIVE_PAYOUT_DISABLED/,
+    /PAYOS_PAYOUT_RETIRED/,
   );
   assert.throws(
     () =>
@@ -145,7 +145,7 @@ test("BankProvider defaults to SIMULATOR with LIVE_PAYOUT_ENABLED=false and fail
         BANK_PROVIDER: "PAYOS",
         LIVE_PAYOUT_ENABLED: "true",
       }),
-    /PAYOS_CREDENTIALS_MISSING/,
+    /PAYOS_PAYOUT_RETIRED/,
   );
   assert.throws(
     () =>
@@ -269,7 +269,8 @@ test("Provider mismatch on an in-progress transfer is rejected without fallback"
         { method: "POST", as: approverActor },
       );
       assert.equal(res.status, 409);
-      assert.equal(res.body.code, "BANK_PROVIDER_MISMATCH");
+      // A PAYOS (retired payout) row is read-only history, whatever provider now runs.
+      assert.equal(res.body.code, "LEGACY_PAYOUT_READ_ONLY");
       assert.equal(sim.snapshot().uniqueTransfers, 0);
     } finally {
       await restarted.close();

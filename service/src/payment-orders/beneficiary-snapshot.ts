@@ -3,6 +3,7 @@ import {
   ConflictException,
   ServiceUnavailableException,
 } from "@nestjs/common";
+import { readFileSync, statSync } from "node:fs";
 import type { PaymentOrder } from "./payment-order";
 
 export interface VerifiedBeneficiary {
@@ -40,12 +41,84 @@ export interface BeneficiarySnapshot {
 export abstract class BeneficiaryDirectory {
   abstract resolveForOrder(
     order: PaymentOrder,
+    token?: string,
   ): Promise<VerifiedBeneficiary | null>;
 }
 
 export class UnavailableBeneficiaryDirectory extends BeneficiaryDirectory {
   async resolveForOrder(): Promise<VerifiedBeneficiary | null> {
     return null;
+  }
+}
+
+/**
+ * Operator-configured verified beneficiary registry (local JSON file outside Git).
+ * Resolves the contract's actual supplier organization via order.supplierId or Execution,
+ * failing closed whenever the file, supplier mapping, or VERIFIED status is missing.
+ */
+export class ConfiguredBeneficiaryDirectory extends BeneficiaryDirectory {
+  constructor(
+    private readonly registryPath: string,
+    private readonly executionUrl: string = process.env.EXECUTION_URL?.trim() ??
+      "",
+    private readonly executionKey: string = process.env.EXECUTION_PAYMENT_KEY?.trim() ??
+      "",
+  ) {
+    super();
+  }
+
+  private async resolveSupplierId(
+    order: PaymentOrder,
+    token?: string,
+  ): Promise<string | null> {
+    if (typeof order.supplierId === "string" && order.supplierId.trim()) {
+      return order.supplierId.trim();
+    }
+    const bearer = token?.trim();
+    if (!this.executionUrl || (!bearer && !this.executionKey)) return null;
+    try {
+      const headers: Record<string, string> = bearer
+        ? { authorization: `Bearer ${bearer}` }
+        : { "x-payment-key": this.executionKey };
+      const res = await fetch(
+        `${this.executionUrl.replace(/\/$/, "")}/api/v1/executions/${encodeURIComponent(order.contractId)}`,
+        { headers },
+      );
+      if (!res.ok) return null;
+      const body = (await res.json()) as {
+        data?: { contract?: { supplier?: { id?: unknown } } };
+      };
+      const id = body?.data?.contract?.supplier?.id;
+      return typeof id === "string" && id.trim() ? id.trim() : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async resolveForOrder(
+    order: PaymentOrder,
+    token?: string,
+  ): Promise<VerifiedBeneficiary | null> {
+    const supplierId = await this.resolveSupplierId(order, token);
+    if (!supplierId) return null;
+    try {
+      if ((statSync(this.registryPath).mode & 0o022) !== 0) return null;
+      const raw = JSON.parse(
+        readFileSync(this.registryPath, "utf8"),
+      ) as unknown;
+      const list = Array.isArray(raw) ? raw : [];
+      const match = list.find(
+        (item): item is VerifiedBeneficiary =>
+          Boolean(item) &&
+          typeof item === "object" &&
+          (item as VerifiedBeneficiary).beneficiaryOrganizationId ===
+            supplierId &&
+          (item as VerifiedBeneficiary).verificationStatus === "VERIFIED",
+      );
+      return match ?? null;
+    } catch {
+      return null;
+    }
   }
 }
 

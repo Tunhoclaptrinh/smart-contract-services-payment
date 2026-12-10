@@ -8,6 +8,8 @@ export const BANK_TRANSFER_STATUSES = [
   "PROCESSING",
   "SETTLED",
   "FAILED",
+  /** QR collection paid in full. NOT a supplier payout: never emits payment.settled. */
+  "COLLECTED",
 ] as const;
 export type BankTransferStatus = (typeof BANK_TRANSFER_STATUSES)[number];
 
@@ -32,6 +34,7 @@ export interface TransferIntent extends RecordEntity {
   orderId: string;
   transferId: string | null;
   idempotencyKey: string;
+  providerIdempotencyKey?: string | null;
   amountVnd: string;
   provider?: BankProviderName;
   providerChannelId?: string | null;
@@ -60,4 +63,19 @@ export interface TransferIntent extends RecordEntity {
   lastRecoveryError?: string | null;
   recoveryLeaseOwner?: string | null;
   recoveryLeaseUntil?: number | null;
+  recoveredDispatchAuthorized?: boolean;
+  recoveredDispatchAuthorizedAt?: string | null;
+  recoveredDispatchAuthorizedBy?: string | null;
+  /** payOS QR collection (provider PAYOS_QR). The money goes to the TV5 channel, not a supplier. */
+  purpose?: "PAYOUT" | "COLLECTION";
+  orderCode?: number;
+  paymentLinkId?: string | null;
+  checkoutUrl?: string | null;
+  qrCode?: string | null;
+  collectionStatus?: string | null;
+  collectionExpiresAt?: string | null;
+  paidAmountVnd?: string | null;
+  paidAt?: string | null;
+  /** Earlier payment links of the same order (expired or cancelled), newest last. */
+  previousOrderCodes?: number[];
 }

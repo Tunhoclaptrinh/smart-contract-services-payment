@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   ServiceUnavailableException,
 } from "@nestjs/common";
+import { readFileSync, statSync } from "node:fs";
 import type { Actor, RecordEntity } from "@sc/nest-common";
 import type { BeneficiarySnapshot } from "../payment-orders/beneficiary-snapshot";
 import {
@@ -80,6 +81,62 @@ export function assertLivePayoutEnabled(
     throw new ServiceUnavailableException("PAYOS_CREDENTIALS_MISSING");
   }
   return livePayoutLimitsFromEnv(env);
+}
+
+export interface FundingSourceMapping {
+  organizationId: string;
+  provider: "PAYOS";
+  payoutAccountId: string;
+  allowedApproverIds: string[];
+  status: "ACTIVE" | "DISABLED";
+}
+
+/**
+ * Verifies that the buyer organization and approving finance actor are explicitly
+ * authorized to disburse from the configured payOS payout account.
+ * Mandatory for every live payOS payout; cannot be disabled via env flags.
+ */
+export function assertSourceOfFundsAuthorized(
+  actor: Actor,
+  order: PaymentOrder,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const filePath = env.FUNDING_SOURCES_FILE?.trim();
+  if (!filePath) {
+    throw new ServiceUnavailableException("SOURCE_OF_FUNDS_NOT_CONFIGURED");
+  }
+  let entries: unknown;
+  try {
+    if ((statSync(filePath).mode & 0o022) !== 0) {
+      throw new ServiceUnavailableException(
+        "SOURCE_OF_FUNDS_FILE_PERMISSIONS_UNSAFE",
+      );
+    }
+    entries = JSON.parse(readFileSync(filePath, "utf8"));
+  } catch (err) {
+    if (err instanceof ServiceUnavailableException) throw err;
+    throw new ServiceUnavailableException("SOURCE_OF_FUNDS_NOT_CONFIGURED");
+  }
+  const clientId = env.PAYOS_CLIENT_ID?.trim() ?? "";
+  const list = Array.isArray(entries) ? entries : [];
+  const match = list.find(
+    (item): item is FundingSourceMapping =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      (item as FundingSourceMapping).organizationId === order.organizationId &&
+      (item as FundingSourceMapping).provider === "PAYOS" &&
+      (item as FundingSourceMapping).payoutAccountId === clientId &&
+      (item as FundingSourceMapping).status === "ACTIVE",
+  );
+  if (!match) {
+    throw new ForbiddenException("SOURCE_ACCOUNT_NOT_AUTHORIZED");
+  }
+  if (
+    !Array.isArray(match.allowedApproverIds) ||
+    !match.allowedApproverIds.includes(actor.id)
+  ) {
+    throw new ForbiddenException("APPROVER_NOT_AUTHORIZED_FOR_SOURCE");
+  }
 }
 
 export function assertTransactionLimit(

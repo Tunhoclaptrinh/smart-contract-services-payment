@@ -408,3 +408,18 @@ Kết quả runtime và các giới hạn stack local nằm ở docs/bao-cao/TV5
   - Chỉ `SETTLED` khi giao dịch thực tế trong `transactions[]` khớp `referenceId`, `amount`, `toBin`, `toAccountNumber` và có `state === "SUCCEEDED"`. `approvalState` hoàn tất nhưng `transactions[]` rỗng/đang xử lý vẫn giữ `PROCESSING`. Trạng thái lạ/mơ hồ giữ non-terminal.
   - Timeout, 429, 5xx hoặc lookup 404 sau khi đã gửi (`attempts > 0`) không tự tạo lệnh thay thế; worker tra cứu theo `providerPayoutId` rồi `referenceId` và leo thang `MANUAL_RECONCILIATION_REQUIRED` nếu hết retry.
   - `BeneficiaryDirectory` fail-closed (`UnavailableBeneficiaryDirectory`) khi chưa có nguồn xác thực tài khoản thụ hưởng; chặn `DEMO_LOGIN=true` và dữ liệu demo/mock; ẩn số tài khoản trong API view, audit và RabbitMQ event.
+
+## Phase 2.26 — payOS QR (thu tiền), thay payOS Payout
+
+Chế độ `BANK_PROVIDER=PAYOS_QR`. **Đây là thu tiền, không phải chi cho nhà cung cấp.**
+
+| Điểm | Hành vi |
+|---|---|
+| Tạo QR | `POST /payment-orders/{id}/qr-collection` (Finance Approver, order đã `CONFIRMED` S4). Một intent mỗi order; phát lại trả cùng QR. |
+| Trạng thái | `PENDING` → `PROCESSING` (đang chờ trả) → `COLLECTED` (đủ tiền) hoặc `FAILED` (`CANCELLED`/`EXPIRED`). |
+| Sự kiện | `payment.collected` / `payment.collection_failed` (chỉ audit). **Không** phát `payment.settled`; Execution không đổi mốc. |
+| Webhook | `POST /api/v1/payos/webhook` (public ở gateway); sai chữ ký → 401; trùng → 200 `DUPLICATE_IGNORED`; lệch số tiền → cờ đối soát thủ công. |
+| Đối soát | Người dùng, RecoveryWorker và webhook đều áp cùng một hàm; không bao giờ lùi trạng thái cuối; trả tiền sau khi đã đóng → cờ thủ công. |
+| An toàn | `LIVE_PAYOUT_ENABLED` phải `false`; payout `PAYOS` không khởi động; bản ghi payout cũ chỉ đọc. |
+| Cấu hình | `PAYOS_QR_CLIENT_ID/API_KEY/CHECKSUM_KEY` (hoặc `PAYOS_*`), `PAYOS_RETURN_BASE_URL`, `PAYOS_QR_TTL_SECONDS`. |
+| Cờ bật | `PAYOS_QR_ENABLED=true` → QR thật thay simulator (như `BANK_PROVIDER=PAYOS_QR`); `false`/không đặt → simulator. Hai cách đặt phải khớp. `PAYOS_QR_ENABLED=choice` → cả hai kênh cùng khả dụng, người dùng chọn QR thật hoặc simulator trên giao diện cho từng lần thanh toán (mặc định simulator); kênh dùng trước khóa đơn đó. |
