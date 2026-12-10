@@ -158,23 +158,14 @@ transfer intent; không đưa vào facts hoặc decision hash và không lấy t
 notification theo event UUID + user ID, consumer deduplicate theo event UUID. Danh mục `events.json`
 không có sự kiện "duyệt lệnh chi".
 
-## Nguồn CodeCash
-
-Tệp trong `../codecash` chuyển vào service này (xem `docs/DOI_CHIEU_CODECASH.md`), và đã chuyển chưa.
-
-| Tệp cũ | Sang | Trạng thái |
-| --- | --- | --- |
-| `apps/api/src/domain/actions/payments.ts` (`transferToAccounting`) | `payment-orders/` | một phần: chỉ quyết định trả tiền, đúng tổ chức bên mua, một lệnh mỗi mốc |
-| `apps/api/src/payment-gateway.ts` | BankClient và simulator | đã chuyển nguyên tắc stable idempotency key; không lấy giả lập nhận ngay hoặc lãi chậm trả cũ |
-
 ## Rà soát nghiệp vụ
 
-Chỗ mã cũ lệch, thiếu so với `../codecash/docs/NGHIEP_VU.md` và thiết kế mới, và đã xử lý thế nào.
+Chỗ mã lệch hoặc thiếu so với thiết kế, và đã xử lý thế nào.
 
 | Điểm | Xử lý |
 | --- | --- |
-| Mã lỗi cũ `NOT_PAYABLE`, `ALREADY_TRANSFERRED`, `NOT_FINANCE_APPROVER` | Dùng mã của `PHAN_TICH_THIET_KE.md` §6 (`DECISION_NOT_PAYABLE`, `ORDER_EXISTS`, `PERMISSION_DENIED`); **chờ nhóm trưởng xác nhận** |
-| Bản cũ cộng lãi chậm trả vào số chi | Chưa làm; số tiền lệnh đúng bằng số decision trả; **chờ quyết định** |
+| Mã lỗi `NOT_PAYABLE`, `ALREADY_TRANSFERRED`, `NOT_FINANCE_APPROVER` | Dùng mã của `PHAN_TICH_THIET_KE.md` §6 (`DECISION_NOT_PAYABLE`, `ORDER_EXISTS`, `PERMISSION_DENIED`); **chờ nhóm trưởng xác nhận** |
+| Cộng lãi chậm trả vào số chi | Chưa làm; số tiền lệnh đúng bằng số decision trả; **chờ quyết định** |
 | `@Idempotent()` của chassis gắn khoá theo người dùng và route, trả lại không kiểm quyền bản ghi | Service dùng `IdempotencyStore.run()` với khoá gắn thêm tổ chức và kiểm lại quyền đọc khi trả lại; **đề nghị phần nền hỗ trợ**. Khoá lưu theo cách cũ không còn được trả lại (gửi lại nhận 409 `ORDER_EXISTS`), tự hết hạn sau 24 giờ |
 | `members` của gói hợp đồng bắt buộc `side`, `duty`; execution hiện chỉ lưu `userId`, `side` | Payment bắt buộc `userId`, danh sách không rỗng; `side`, `duty` có thể vắng, có thì phải đúng kiểu; **chờ TV4 xác nhận** |
 | `members` có cấp quyền đọc lệnh chi không: `PHAN_TICH_THIET_KE.md` §6 ghi "thành viên bên mua", execution và contract đòi người gọi nằm trong `members`, còn `payments:transfer` là phạm vi `org` | Giữ theo ma trận quyền: người phê duyệt tài chính của bên mua đọc được dù không nằm trong `members`; `GET` và trả lại idempotency dùng cùng một phép kiểm; **chờ nhóm trưởng, TV4 xác nhận** |
@@ -186,12 +177,12 @@ Chỗ mã cũ lệch, thiếu so với `../codecash/docs/NGHIEP_VU.md` và thi�
 | Quyết định trả tiền với số tiền `"0"` | Chưa có quy tắc nên chưa chặn; **chờ quyết định** |
 | `milestoneId` được coi là duy nhất toàn hệ (request chỉ gửi `milestoneId`) | **Chờ TV4 xác nhận** |
 | `PENALTY_CAP_EXCEEDS_LEGAL_LIMIT` | Phát sinh khi soạn hợp đồng (contract); payment không tự phát, mã của service khác đi qua nguyên vẹn |
-| CodeCash cho gửi lại delivery FAILED | Simulator khóa kết quả theo cùng idempotency key; gửi lại một kết quả FAILED không tạo giao dịch mới. Phase 2.15 chỉ retry trạng thái chưa rõ (PENDING/PROCESSING), giữ key và body; FAILED là terminal. Không tự cấp key mới để né kết quả. |
-| CodeCash có cổng giả lập xác nhận ngay khi thiếu URL | Payment chỉ gọi Bank Simulator local sau hành động của Finance Approver; không tự coi đã nhận hoặc đã chi nếu không gọi HTTP. |
+| Gửi lại delivery FAILED | Simulator khóa kết quả theo cùng idempotency key; gửi lại một kết quả FAILED không tạo giao dịch mới. Phase 2.15 chỉ retry trạng thái chưa rõ (PENDING/PROCESSING), giữ key và body; FAILED là terminal. Không tự cấp key mới để né kết quả. |
+| Cổng giả lập xác nhận ngay khi thiếu URL | Payment chỉ gọi Bank Simulator local sau hành động của Finance Approver; không tự coi đã nhận hoặc đã chi nếu không gọi HTTP. |
 
-## Cải tiến so với CodeCash
+## Cải tiến
 
-Những gì làm khác hoặc tốt hơn bản cũ, và vì sao (dùng cho báo cáo).
+Những điểm làm tốt hơn mặc định, và vì sao (dùng cho báo cáo).
 
 - Một mốc một lệnh được giữ ở database (index duy nhất), không chỉ ở mã ứng dụng.
 - Tiền là chuỗi đồng nguyên, lưu đúng như decision trả, không đổi đơn vị, không làm tròn.
